@@ -6,7 +6,7 @@ import sqlite3, datetime, os, secrets, time
 from flask import Flask, request, redirect, render_template_string, g, abort, session, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
-VERSION = "2026.12.04-9.5"
+VERSION = "2026.12.04-9.6"
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -119,6 +119,11 @@ def init_db():
     c.execute("CREATE TABLE IF NOT EXISTS benutzer(id INTEGER PRIMARY KEY, name TEXT UNIQUE COLLATE NOCASE, pw_hash TEXT, admin INT DEFAULT 0)")
     if "loeschen" not in [r[1] for r in c.execute("PRAGMA table_info(benutzer)")]:
         c.execute("ALTER TABLE benutzer ADD COLUMN loeschen INT DEFAULT 0")   # darf Sachen löschen
+    bcols = [r[1] for r in c.execute("PRAGMA table_info(benutzer)")]
+    if "po_key" not in bcols:
+        c.execute("ALTER TABLE benutzer ADD COLUMN po_key TEXT")     # eigener Pushover-Key (optional)
+    if "mail" not in bcols:
+        c.execute("ALTER TABLE benutzer ADD COLUMN mail TEXT")       # eigene Mailadresse (optional)
     if "drucken" not in [r[1] for r in c.execute("PRAGMA table_info(benutzer)")]:
         c.execute("ALTER TABLE benutzer ADD COLUMN drucken INT DEFAULT 1")    # darf Arbeitsliste drucken (Standard: ja)
     if "vorlagen" not in [r[1] for r in c.execute("PRAGMA table_info(benutzer)")]:
@@ -646,12 +651,21 @@ def login():
     return page(LOGIN, neu=neu, fehler=fehler, name=name)
 
 PW_FORM = """
-<header><a class="back" href="/">‹ Alle Maschinen</a><h1>Passwort ändern</h1></header>
+<header><a class="back" href="/">‹ Alle Maschinen</a><h1>Mein Konto</h1></header>
 <main>
-<form class="box" method="post">
+<form class="box" method="post" autocomplete="off"><input type="hidden" name="art" value="benachrichtigung">
+  <h2>Benachrichtigungen für mich</h2>
+  <div class="muted">Trag ein, worüber du Fällige Kundendienste, TÜV und die Übersicht bekommen willst. Leer lassen = nichts bekommen.</div>
+  <label class="f">Mein Pushover User Key <span class="muted">(aus der Pushover-App bzw. pushover.net)</span><input name="po_key" value="{{ g.user.po_key or '' }}" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true"></label>
+  <label class="f">Meine E-Mail-Adresse<input name="mail" value="{{ g.user.mail or '' }}" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true"></label>
+  <button class="btn">Speichern</button>
+  {% if ok == 'b' %}<div class="hint ok" id="meldung"><b>Gespeichert.</b></div>{% endif %}
+</form>
+<form class="box" method="post"><input type="hidden" name="art" value="pw">
+  <h2>Passwort ändern</h2>
   <div class="muted">Angemeldet als {{ g.user.name }}</div>
   {% if fehler %}<div class="hint rot"><b>{{fehler}}</b></div>{% endif %}
-  {% if ok %}<div class="hint ok"><b>Passwort geändert.</b></div>{% endif %}
+  {% if ok == True %}<div class="hint ok"><b>Passwort geändert.</b></div>{% endif %}
   <label class="f">Altes Passwort<input type="password" name="alt" required autocomplete="current-password"></label>
   <label class="f">Neues Passwort<input type="password" name="pw" required autocomplete="new-password"></label>
   <label class="f">Neues Passwort wiederholen<input type="password" name="pw2" required autocomplete="new-password"></label>
@@ -662,6 +676,14 @@ PW_FORM = """
 @app.route("/passwort", methods=["GET", "POST"])
 def passwort():
     fehler, ok = None, False
+    if request.method == "POST" and request.form.get("art") == "benachrichtigung":
+        f = request.form
+        mail = (f.get("mail") or "").strip()
+        db().execute("UPDATE benutzer SET po_key=?, mail=? WHERE id=?",
+                     ((f.get("po_key") or "").strip(), mail if "@" in mail else "", g.user["id"]))
+        db().commit()
+        g.user = db().execute("SELECT * FROM benutzer WHERE id=?", (g.user["id"],)).fetchone()
+        return page(PW_FORM, fehler=None, ok="b")
     if request.method == "POST":
         f = request.form
         if not check_password_hash(g.user["pw_hash"], f.get("alt", "")):
@@ -686,6 +708,10 @@ BENUTZER = """
       <details class="tick"><summary class="row">
         <div class="grow"><div class="t">{{u.name}}</div><div class="s">{{ 'Admin' if u.admin else 'Benutzer' }}{% if not u.admin %} · {{ 'darf löschen' if u.loeschen else 'darf nicht löschen' }} · {{ 'darf Vorlagen bearbeiten/löschen' if u.vorlagen else 'Vorlagen nur anlegen' }} · {{ 'darf drucken' if u.drucken != 0 else 'darf nicht drucken' }}{% endif %}{% if u.id == g.user.id %} · das bist du{% endif %}</div></div>
         <span class="muted">bearbeiten</span></summary>
+        <form method="post" class="list" style="margin-top:10px" autocomplete="off"><input type="hidden" name="art" value="benachrichtigung"><input type="hidden" name="uid" value="{{u.id}}">
+          <label class="f">Pushover User Key von {{u.name}}<input name="po_key" value="{{ u.po_key or '' }}" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true"></label>
+          <label class="f">E-Mail von {{u.name}}<input name="mail" value="{{ u.mail or '' }}" inputmode="email" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true"></label>
+          <button class="btn dark">Benachrichtigungen speichern</button></form>
         <form method="post" class="list" style="margin-top:10px"><input type="hidden" name="art" value="pw"><input type="hidden" name="uid" value="{{u.id}}">
           <label class="f">Neues Passwort für {{u.name}}<input type="password" name="pw" required autocomplete="new-password"></label>
           <button class="btn">Passwort setzen</button></form>
@@ -742,6 +768,11 @@ def benutzer():
         elif f["art"] == "admin" and str(g.user["id"]) != f["uid"]:   # sich selbst nicht entziehen -> immer ein Admin
             db().execute("UPDATE benutzer SET admin = 1 - COALESCE(admin,0) WHERE id=?", (f["uid"],))
             ok = "Gespeichert."
+        elif f["art"] == "benachrichtigung":
+            mail = (f.get("mail") or "").strip()
+            db().execute("UPDATE benutzer SET po_key=?, mail=? WHERE id=?",
+                         ((f.get("po_key") or "").strip(), mail if "@" in mail else "", f["uid"]))
+            ok = "Benachrichtigungen gespeichert."
         elif f["art"] == "drucken":
             db().execute("UPDATE benutzer SET drucken = 1 - COALESCE(drucken,1) WHERE id=? AND admin=0", (f["uid"],))
         elif f["art"] == "vorlagen":
@@ -905,7 +936,7 @@ def index():
   })();
   </script>
   <div class="row" style="justify-content:center;gap:18px;flex-wrap:wrap">
-    <a href="/passwort" style="color:var(--muted);font-size:14px;padding:8px">Passwort ändern</a>
+    <a href="/passwort" style="color:var(--muted);font-size:14px;padding:8px">Mein Konto</a>
     {% if g.user.admin %}<a href="/benutzer" style="color:var(--muted);font-size:14px;padding:8px">Benutzer</a>
     <a href="/einstellungen" style="color:var(--muted);font-size:14px;padding:8px">Einstellungen</a>{% endif %}
     <a href="/logout" style="color:var(--muted);font-size:14px;padding:8px">Abmelden</a></div>
@@ -1907,7 +1938,7 @@ def meta_set(k, v):
 def pushover(text, titel="Maschinen"):
     """Schickt eine Nachricht an Pushover. Gibt (ok, Meldung) zurück."""
     import urllib.request, urllib.parse, json
-    user, token = meta_get("po_user").strip(), meta_get("po_token").strip()
+    user, token = ",".join(po_empfaenger()), meta_get("po_token").strip()
     if not user or not token:
         return False, "Pushover ist noch nicht eingerichtet."
     daten = urllib.parse.urlencode({"token": token, "user": user, "title": titel, "message": text[:1000],
@@ -1923,9 +1954,18 @@ def pushover(text, titel="Maschinen"):
         except Exception:
             return False, f"Keine Verbindung zu Pushover ({e.__class__.__name__})."
 
+def po_empfaenger():
+    """Pushover-Keys: der in den Einstellungen + die eigenen Keys der Benutzer (ohne doppelte)."""
+    keys = [meta_get("po_user").strip()] + [r[0].strip() for r in sqlite3.connect(DB).execute(
+        "SELECT po_key FROM benutzer WHERE po_key IS NOT NULL AND trim(po_key)!=''")]
+    return list(dict.fromkeys(k for k in keys if k))[:50]
+
 def mail_empfaenger():
     import re
-    return [a for a in re.split(r"[\s,;]+", meta_get("mail_an")) if "@" in a]
+    liste = [a for a in re.split(r"[\s,;]+", meta_get("mail_an")) if "@" in a]
+    liste += [r[0].strip() for r in sqlite3.connect(DB).execute(
+        "SELECT mail FROM benutzer WHERE mail IS NOT NULL AND mail LIKE '%@%'")]
+    return list(dict.fromkeys(a.lower() for a in liste))
 
 def pdf_aus_text(titel, text):
     """Baut ein einfaches A4-PDF (ohne Zusatzprogramme). Überschriften = Zeilen ohne Einrückung."""
@@ -2293,7 +2333,7 @@ def taeglich():
         if aktiv("usb") and dran("usb", 7):
             gelaufen("usb")
             ok, meldung = sichern()
-            if not ok and meta_get("po_user") and aktiv("po"):
+            if not ok and po_empfaenger() and aktiv("po"):
                 pushover(f"⚠️ Datensicherung hat nicht geklappt: {meldung}", "Maschinen – Sicherung")
         heute = datetime.date.today()
         montag = heute.weekday() == 0
@@ -2301,7 +2341,7 @@ def taeglich():
         neu_keys = lambda key: [t for k, t in alles if k not in set(filter(None, meta_get(key).split("|")))]
         # Pushover
         po = rhythmus("po")
-        if meta_get("po_user") and po and aktiv("po") and dran("po", stunde("po")):
+        if po_empfaenger() and po and aktiv("po") and dran("po", stunde("po")):
             gelaufen("po")
             neu = neu_keys("po_gesendet")
             ueber = ("woche" in po and montag) or ("monat" in po and heute.day == 1)
@@ -2497,7 +2537,7 @@ def einstellungen():
       <div class="muted">Kommt aufs Handy, wenn Kundendienst oder TÜV fällig ist – zur eingestellten Uhrzeit.</div>
       {{ wann_haken('po', v.po_wann) }}
       {{ uhrzeit('po', v.po_stunde) }}
-      <label class="f">User Key <span class="muted">(oben auf pushover.net nach dem Anmelden)</span><input name="po_user" value="{{ v.po_user }}" autocomplete="off" autocapitalize="off"></label>
+      <label class="f">User Key <span class="muted">(optional – jeder Benutzer kann unter „Mein Konto“ seinen eigenen eintragen)</span><input name="po_user" value="{{ v.po_user }}" autocomplete="off" autocapitalize="off"></label>
       <label class="f">API Token <span class="muted">(von der Anwendung „Maschinen“)</span><input name="po_token" value="{{ v.po_token }}" autocomplete="off" autocapitalize="off"></label>
       <button class="btn dark" form="f-test">Test-Nachricht</button>
       {{ hinweis('po') }}
@@ -2508,7 +2548,7 @@ def einstellungen():
       <div class="muted">Schickt eine Übersicht mit Fälligem, offenen Teilen und offenen Arbeiten an alle Empfänger, mit PDF im Anhang.</div>
       {{ wann_haken('mail', v.mail_wann) }}
       {{ uhrzeit('mail', v.mail_stunde) }}
-      <label class="f">Empfänger <span class="muted">(eine Adresse pro Zeile)</span><textarea name="mail_an" style="height:90px" autocapitalize="off" placeholder="name@beispiel.de&#10;werkstatt@beispiel.de">{{ v.mail_an }}</textarea></label>
+      <label class="f">Weitere Empfänger <span class="muted">(eine Adresse pro Zeile – Benutzer tragen ihre unter „Mein Konto“ selbst ein)</span><textarea name="mail_an" style="height:90px" autocapitalize="off" placeholder="name@beispiel.de&#10;werkstatt@beispiel.de">{{ v.mail_an }}</textarea></label>
       <details {% if not v.mail_server %}open{% endif %}><summary>Mail-Konto zum Versenden</summary>
         <div class="list" style="gap:10px;margin-top:6px">
         <div class="muted">Strato: Server smtp.strato.de, Port 587, Benutzer = komplette Mailadresse, Passwort des Postfachs. Gmail: smtp.gmail.com, Port 587, mit App-Passwort.</div>
