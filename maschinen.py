@@ -6,7 +6,7 @@ import sqlite3, datetime, os, secrets, time
 from flask import Flask, request, redirect, render_template_string, g, abort, session, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
-VERSION = "2026.12.04-6"
+VERSION = "2026.12.04-7"
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -2244,6 +2244,12 @@ def rhythmus(was):
         v = {"standard": "neu,woche", "wie_push": "neu,woche", "nur_neu": "neu", "woche": "woche", "monat": "monat"}.get(alt, "")
     return set(filter(None, v.split(",")))
 
+def version_de(v):
+    """'2026.12.04-6' -> '04.12.2026-6' (nur für die Anzeige; intern bleibt das sortierbare Format)."""
+    import re
+    m = re.match(r"(\d{4})\.(\d{2})\.(\d{2})(.*)$", v or "")
+    return f"{m.group(3)}.{m.group(2)}.{m.group(1)}{m.group(4)}" if m else (v or "")
+
 def update_url():
     u = meta_get("update_url").strip() or UPDATE_QUELLE
     if u and not u.endswith(".py"):
@@ -2320,10 +2326,10 @@ def einstellungen():
             try:
                 _, neu = update_holen()
                 if neu > VERSION:
-                    meldung = ("warn", f"Neue Version {neu} verfügbar (installiert: {VERSION}). Unten auf „Jetzt aktualisieren“ tippen.")
+                    meldung = ("warn", f"Neue Version {version_de(neu)} verfügbar (installiert: {version_de(VERSION)}). Unten auf „Jetzt aktualisieren“ tippen.")
                     meta_set("update_neu", neu)
                 else:
-                    meldung = ("ok", f"Die App ist aktuell (Version {VERSION}).")
+                    meldung = ("ok", f"Die App ist aktuell (Version {version_de(VERSION)}).")
                     meta_set("update_neu", "")
             except Exception as e:
                 meldung = ("rot", f"Update-Suche fehlgeschlagen: {e}")
@@ -2331,7 +2337,7 @@ def einstellungen():
             try:
                 version, neustart = update_einspielen()
                 meta_set("update_neu", "")
-                meldung = ("ok", f"Version {version} ist eingespielt." + (" Die App startet neu – Seite in ein paar Sekunden neu laden." if neustart
+                meldung = ("ok", f"Version {version_de(version)} ist eingespielt." + (" Die App startet neu – Seite in ein paar Sekunden neu laden." if neustart
                            else " Bitte die App neu starten: sudo systemctl restart maschinen"))
             except Exception as e:
                 meldung = ("rot", f"Update fehlgeschlagen, die alte Version läuft weiter: {e}")
@@ -2415,10 +2421,10 @@ def einstellungen():
   </form>
   <form class="box" method="post" style="display:flex;flex-direction:column;gap:10px"><input type="hidden" name="art" value="update_suchen">
     <h2>Updates</h2>
-    <div class="muted">Installiert: Version {{ version }}</div>
+    <div class="muted">Installiert: Version {{ version_de(version) }}</div>
     <button class="btn dark">Nach Update suchen</button>
     {{ hinweis('update_suchen') }}
-    {% if v.update_neu and v.update_neu > version %}<button class="btn" form="f-update" onclick="return confirm('Version {{ v.update_neu }} jetzt einspielen? Deine Daten bleiben erhalten.')">Jetzt aktualisieren auf {{ v.update_neu }}</button>{% endif %}
+    {% if v.update_neu and v.update_neu > version %}<button class="btn" form="f-update" onclick="return confirm('Version {{ version_de(v.update_neu) }} jetzt einspielen? Deine Daten bleiben erhalten.')">Jetzt aktualisieren auf {{ version_de(v.update_neu) }}</button>{% endif %}
   </form>
   <form method="post" id="f-update"><input type="hidden" name="art" value="update_jetzt"></form>
   <form method="post" id="f-test"><input type="hidden" name="art" value="test"></form>
@@ -2429,7 +2435,7 @@ def einstellungen():
     c.addEventListener('change', function(){ document.getElementById('teil-' + c.dataset.teil).hidden = !c.checked; });
   });
   </script>
-</main>""", meldung=meldung, version=VERSION, v=dict({k: meta_get(k) for k in ("betrieb", "update_url", "update_neu", "po_user", "po_token", "backup_pfad", "app_url", "backup_status",
+</main>""", meldung=meldung, version=VERSION, version_de=version_de, v=dict({k: meta_get(k) for k in ("betrieb", "update_url", "update_neu", "po_user", "po_token", "backup_pfad", "app_url", "backup_status",
                                          "mail_server", "mail_port", "mail_user", "mail_von", "mail_an")},
                      mail_pw_da=bool(meta_get("mail_pw")), po_wann=rhythmus("po"), mail_wann=rhythmus("mail"),
                      po_aktiv=aktiv("po"), mail_aktiv=aktiv("mail"), usb_aktiv=aktiv("usb"),
