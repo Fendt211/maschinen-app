@@ -3,7 +3,7 @@
 #  Maschinen-App – Installation auf einem frischen Raspberry Pi OS
 #
 #  So geht's – direkt von GitHub (ein Befehl auf dem Pi):
-#     curl -fsSL https://raw.githubusercontent.com/NAME/maschinen-app/main/install.sh | bash -s -- https://raw.githubusercontent.com/NAME/maschinen-app/main
+#     curl -fsSL https://raw.githubusercontent.com/Fendt211/maschinen-app/main/install.sh | bash
 #
 #  Oder ohne Internet: install.sh und maschinen.py in denselben Ordner kopieren, dann:  bash install.sh
 #  Danach im Browser:  http://<IP-des-Pi>:5000  -> ersten Admin anlegen
@@ -13,7 +13,8 @@ set -e
 BENUTZER="${SUDO_USER:-$(whoami)}"
 HEIM="$(getent passwd "$BENUTZER" | cut -d: -f6)"
 ZIEL="$HEIM/maschinen"
-QUELLE="${1%/}"                     # GitHub-Ordner (optional) – von dort kommen App und Updates
+QUELLE="${1:-https://raw.githubusercontent.com/Fendt211/maschinen-app/main}"   # von dort kommen App und Updates
+QUELLE="${QUELLE%/}"
 HIER="$(cd "$(dirname "$0")" 2>/dev/null && pwd || pwd)"
 
 echo

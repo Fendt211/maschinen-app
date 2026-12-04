@@ -6,7 +6,8 @@ import sqlite3, datetime, os, secrets, time
 from flask import Flask, request, redirect, render_template_string, g, abort, session, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
-VERSION = "2026.12.04-2"    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
+VERSION = "2026.12.04-3"
+UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 15 * 1024 * 1024     # Fotos (werden im Handy schon verkleinert)
@@ -2225,7 +2226,7 @@ def rhythmus(was):
     return set(filter(None, v.split(",")))
 
 def update_url():
-    u = meta_get("update_url").strip()
+    u = meta_get("update_url").strip() or UPDATE_QUELLE
     if u and not u.endswith(".py"):
         u = u.rstrip("/") + "/maschinen.py"
     return u
@@ -2294,7 +2295,6 @@ def einstellungen():
             ok, txt = pushover("\n".join(t for _, t in alles) if alles else "Zurzeit ist nichts fällig. 👍", "Maschinen – fällig")
             meldung = ("ok" if ok else "rot", txt)
         elif f.get("art") == "update_suchen":
-            meta_set("update_url", (f.get("update_url") or meta_get("update_url")).strip())
             try:
                 _, neu = update_holen()
                 if neu > VERSION:
@@ -2383,7 +2383,6 @@ def einstellungen():
   <form class="box" method="post" style="display:flex;flex-direction:column;gap:10px"><input type="hidden" name="art" value="update_suchen">
     <h2>Updates</h2>
     <div class="muted">Installiert: Version {{ version }}</div>
-    <label class="f">Update-Adresse <span class="muted">(GitHub-Ordner der App)</span><input name="update_url" value="{{ v.update_url }}" placeholder="https://raw.githubusercontent.com/NAME/maschinen-app/main" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
     <button class="btn dark">Nach Update suchen</button>
     {% if v.update_neu and v.update_neu > version %}<button class="btn" form="f-update" onclick="return confirm('Version {{ v.update_neu }} jetzt einspielen? Deine Daten bleiben erhalten.')">Jetzt aktualisieren auf {{ v.update_neu }}</button>{% endif %}
   </form>
