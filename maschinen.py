@@ -6,7 +6,7 @@ import sqlite3, datetime, os, secrets, time
 from flask import Flask, request, redirect, render_template_string, g, abort, session, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
-VERSION = "2026.12.04-7"
+VERSION = "2026.12.04-8"
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -2375,7 +2375,7 @@ def einstellungen():
   <form class="box" method="post" autocomplete="off" onsubmit="var f=document.getElementById('mailpw-feld');document.getElementById('mailpw').value=f?f.value:''"><input type="hidden" name="art" value="speichern">
     <h2>Betrieb</h2>
     <label class="f">Name des Betriebs <span class="muted">(steht oben in der App, im PDF und in der Mail)</span><input name="betrieb" value="{{ v.betrieb }}" placeholder="z. B. Weingut Mustermann"></label>
-    <label class="f">Adresse der App <span class="muted">(Link in Pushover und Mail)</span><input name="app_url" value="{{ v.app_url }}" placeholder="https://maschinen….myfritz.net:5000" autocapitalize="off"></label>
+    <label class="f">Adresse der App <span class="muted">(Link in Pushover und Mail)</span><input name="app_url" value="{{ v.app_url }}" placeholder="z. B. https://deine-adresse:5000" autocapitalize="off"></label>
 
     {{ schalter('po', 'Pushover-Benachrichtigung', v.po_aktiv) }}
     <div class="teil" id="teil-po" {% if not v.po_aktiv %}hidden{% endif %}>
