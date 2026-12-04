@@ -6,7 +6,7 @@ import sqlite3, datetime, os, secrets, time
 from flask import Flask, request, redirect, render_template_string, g, abort, session, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
-VERSION = "2026.12.04-3"
+VERSION = "2026.12.04-4"
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -2320,7 +2320,11 @@ def einstellungen():
         elif f.get("art") == "sichern":
             ok, txt = sichern()
             meldung = ("ok" if ok else "rot", txt)
+        if meldung:                       # Meldung erscheint beim Knopf, der gedrückt wurde
+            ort = {"test": "po", "faellig": "po", "update_jetzt": "update_suchen"}.get(f.get("art"), f.get("art"))
+            meldung = (meldung[0], meldung[1], ort)
     return page("""
+{% macro hinweis(ort) %}{% if meldung and meldung[2] == ort %}<div class="hint {{ meldung[0] }}" id="meldung">{{ meldung[1] }}</div>{% endif %}{% endmacro %}
 {% macro schalter(was, titel, an) %}<label class="schalter"><input type="checkbox" name="{{was}}_aktiv" value="1" data-teil="{{was}}" {% if an %}checked{% endif %}><span class="knopf"></span><span class="titel">{{titel}}</span></label>{% endmacro %}
 <style>
 .schalter{display:flex;align-items:center;gap:12px;margin-top:14px;padding-top:14px;border-top:1px solid var(--line);cursor:pointer}
@@ -2338,7 +2342,6 @@ def einstellungen():
     <label class="row" style="font-size:15px;min-height:38px;gap:10px"><input type="checkbox" name="{{was}}_wann" value="{{k}}" {% if k in gewaehlt %}checked{% endif %} style="width:22px;height:22px"> {{t}}</label>{% endfor %}{% endmacro %}
 <header><a class="back" href="/">‹ Alle Maschinen</a><h1>Einstellungen</h1></header>
 <main>
-  {% if meldung %}<div class="hint {{ meldung[0] }}">{{ meldung[1] }}</div>{% endif %}
   <form class="box" method="post" autocomplete="off" onsubmit="var f=document.getElementById('mailpw-feld');document.getElementById('mailpw').value=f?f.value:''"><input type="hidden" name="art" value="speichern">
     <h2>Betrieb</h2>
     <label class="f">Name des Betriebs <span class="muted">(steht oben in der App, im PDF und in der Mail)</span><input name="betrieb" value="{{ v.betrieb }}" placeholder="z. B. Weingut Mustermann"></label>
@@ -2351,6 +2354,7 @@ def einstellungen():
       <label class="f">User Key <span class="muted">(oben auf pushover.net nach dem Anmelden)</span><input name="po_user" value="{{ v.po_user }}" autocomplete="off" autocapitalize="off"></label>
       <label class="f">API Token <span class="muted">(von der Anwendung „Maschinen“)</span><input name="po_token" value="{{ v.po_token }}" autocomplete="off" autocapitalize="off"></label>
       <div class="row" style="gap:10px"><button class="btn dark grow" form="f-test">Test-Nachricht</button><button class="btn dark grow" form="f-faellig">Fälliges jetzt senden</button></div>
+      {{ hinweis('po') }}
     </div>
 
     {{ schalter('mail', 'E-Mail-Übersicht', v.mail_aktiv) }}
@@ -2368,6 +2372,7 @@ def einstellungen():
         <label class="f">Absender <span class="muted">(optional, sonst der Benutzer)</span><input name="mail_von" value="{{ v.mail_von }}" autocapitalize="off"></label>
         </div></details>
       <button class="btn dark" form="f-mailtest">Test-Mail an alle Empfänger</button>
+      {{ hinweis('mailtest') }}
     </div>
 
     {{ schalter('usb', 'Sicherung auf USB-Stick', v.usb_aktiv) }}
@@ -2376,14 +2381,17 @@ def einstellungen():
       <label class="f">Ordner des USB-Sticks<input name="backup_pfad" value="{{ v.backup_pfad }}" placeholder="/mnt/usb" autocapitalize="off"></label>
       <div class="muted">Letzte Sicherung: {{ v.backup_status or 'noch keine' }}</div>
       <button class="btn dark" form="f-sichern">Jetzt auf USB-Stick sichern</button>
+      {{ hinweis('sichern') }}
     </div>
 
     <button class="btn" style="margin-top:6px">Speichern</button>
+    {{ hinweis('speichern') }}
   </form>
   <form class="box" method="post" style="display:flex;flex-direction:column;gap:10px"><input type="hidden" name="art" value="update_suchen">
     <h2>Updates</h2>
     <div class="muted">Installiert: Version {{ version }}</div>
     <button class="btn dark">Nach Update suchen</button>
+    {{ hinweis('update_suchen') }}
     {% if v.update_neu and v.update_neu > version %}<button class="btn" form="f-update" onclick="return confirm('Version {{ v.update_neu }} jetzt einspielen? Deine Daten bleiben erhalten.')">Jetzt aktualisieren auf {{ v.update_neu }}</button>{% endif %}
   </form>
   <form method="post" id="f-update"><input type="hidden" name="art" value="update_jetzt"></form>
