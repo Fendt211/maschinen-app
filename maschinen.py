@@ -6,7 +6,7 @@ import sqlite3, datetime, os, secrets, time
 from flask import Flask, request, redirect, render_template_string, g, abort, session, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
-VERSION = "2026.12.04-9.1"
+VERSION = "2026.12.04-9.3"
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -233,9 +233,10 @@ details summary{cursor:pointer;font-weight:600;color:var(--accent);padding:6px 0
 .punkt.ja .ptt{color:var(--muted);text-decoration:line-through}
 .chip{border:1px solid var(--eingabe);background:var(--bg);color:var(--accent);border-radius:999px;padding:0 12px;min-height:36px;font:inherit;font-size:14px;font-weight:600;cursor:pointer}
 .kdtag{font-size:11px;font-weight:700;background:var(--kd);color:var(--accent);padding:4px 8px;border-radius:999px;white-space:nowrap}
-table{width:100%;border-collapse:separate;border-spacing:0;background:var(--card);border:none;border-radius:12px;overflow:hidden}
+table{width:100%;border-collapse:separate;border-spacing:0;background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
 th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--line2);font-size:15px}
 th{background:var(--line2);font-size:12px;color:var(--muted);text-transform:uppercase}
+tr:last-child td{border-bottom:none}
 td.r,th.r{text-align:right}
 #stunden details>summary{list-style:none;display:flex;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:12px;background:var(--bg);min-height:46px}
 #stunden details>summary::-webkit-details-marker{display:none}
