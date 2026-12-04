@@ -6,7 +6,7 @@ import sqlite3, datetime, os, secrets, time
 from flask import Flask, request, redirect, render_template_string, g, abort, session, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
-VERSION = "2026.12.04-8"
+VERSION = "2026.12.04-9.1"
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -233,7 +233,7 @@ details summary{cursor:pointer;font-weight:600;color:var(--accent);padding:6px 0
 .punkt.ja .ptt{color:var(--muted);text-decoration:line-through}
 .chip{border:1px solid var(--eingabe);background:var(--bg);color:var(--accent);border-radius:999px;padding:0 12px;min-height:36px;font:inherit;font-size:14px;font-weight:600;cursor:pointer}
 .kdtag{font-size:11px;font-weight:700;background:var(--kd);color:var(--accent);padding:4px 8px;border-radius:999px;white-space:nowrap}
-table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+table{width:100%;border-collapse:separate;border-spacing:0;background:var(--card);border:none;border-radius:12px;overflow:hidden}
 th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--line2);font-size:15px}
 th{background:var(--line2);font-size:12px;color:var(--muted);text-transform:uppercase}
 td.r,th.r{text-align:right}
@@ -795,18 +795,15 @@ def index():
     tuev_liste = [(m, t) for m in alle for t in [tuev_status(m)] if t and t["oben"]]
     tuev_liste.sort(key=lambda x: x[0]["tuev"])
     arbeiten_offen = db().execute("SELECT COUNT(*) FROM reparatur WHERE erledigt=0").fetchone()[0]
-    # Jahresstunden-Erinnerung: letzte Dezemberwoche (blau), im Januar (rot)
+    # Erinnerung: Stunden-/Kilometerstand eintragen (Rhythmus in den Einstellungen)
     januar_offen, jahr_vorher, erinnerung = [], None, None
-    if heute.month == 12 and heute.day >= 25:
-        jahr_vorher, erinnerung = heute.year, "info"
-    elif heute.month == 1:
-        jahr_vorher, erinnerung = heute.year - 1, "rot"
-    if erinnerung:
-        ab = f"{jahr_vorher}-12-25"          # Stand ab der letzten Dezemberwoche zählt
+    se = stand_erinnerung(heute)
+    if se:
+        ab, erinnerung, jahr_vorher = se
         for m in alle:
-            if m["kategorie"] == "selbst" and not db().execute(
+            if m["kategorie"] in MIT_ZAEHLER and not db().execute(
                     "SELECT 1 FROM stunden WHERE maschine_id=? AND datum>=?",
-                    (m["id"], ab)).fetchone():
+                    (m["id"], ab.isoformat())).fetchone():
                 januar_offen.append(m)
 
     return page("""
@@ -822,7 +819,7 @@ def index():
   <a class="hint {{ t.klasse }}" href="/m/{{m.id}}#tuev"><b>{{ t.titel }}</b><span>{{m.name}}{% if m.kennzeichen %} · {{m.kennzeichen}}{% endif %} · {{ t.text }}</span></a>
   {% endfor %}
   {% if januar_offen %}
-  <div class="hint {{ 'rot' if erinnerung == 'rot' else 'info' }}"><b>Jahresstunden {{jahr_vorher}} eintragen{% if erinnerung == 'rot' %} – überfällig{% endif %}</b>
+  <div class="hint {{ 'rot' if erinnerung == 'rot' else 'info' }}"><b>{{jahr_vorher}} eintragen{% if erinnerung == 'rot' %} – überfällig{% endif %}</b>
     <span>Noch offen: {% for m in januar_offen %}<a href="/m/{{m.id}}#stunden" style="text-decoration:underline">{{m.name}}</a>{{ ", " if not loop.last }}{% endfor %}</span></div>
   {% endif %}
   {% for titel, liste in gruppen %}{% if liste %}
@@ -2168,6 +2165,52 @@ def faellig_liste():
             out.append((f"tuev-{m['id']}-{m['tuev']}-{t['klasse']}", f"🚗 {m['name']}: {t['titel']} ({t['text']})"))
     return out
 
+STAND_RHYTHMEN = [("jahr", "Einmal im Jahr (zum Jahresende)"), ("halbjahr", "Jedes Halbjahr"),
+                  ("quartal", "Jedes Vierteljahr"), ("monat", "Jeden Monat"), ("woche", "Jede Woche (zum Sonntag)")]
+
+def stand_erinnerung(heute):
+    """Erinnerung an Stunden-/km-Stand. Gibt (ab_datum, 'info'|'rot', Titel) oder None.
+    Blau: die letzten X Tage vor Ende des Zeitraums. Rot: danach, bis ein Stand eingetragen ist."""
+    if not aktiv("stand"):
+        return None
+    r = meta_get("stand_rhythmus") or "jahr"
+    try:
+        vor = max(1, min(30, int(meta_get("stand_vorlauf") or 7)))
+    except ValueError:
+        vor = 7
+    def ende_von(d):                       # Ende des Zeitraums, in dem d liegt
+        if r == "woche":
+            return d + datetime.timedelta(days=6 - d.weekday())
+        monate = {"jahr": 12, "halbjahr": 6, "quartal": 3, "monat": 1}.get(r, 12)
+        m_end = ((d.month - 1) // monate + 1) * monate
+        return plus_monate(datetime.date(d.year, m_end, 1), 1) - datetime.timedelta(days=1)
+    def name(e):
+        if r == "jahr":
+            return f"Jahresstand {e.year}"
+        if r == "halbjahr":
+            return f"Stand {'1.' if e.month == 6 else '2.'} Halbjahr {e.year}"
+        if r == "quartal":
+            return f"Stand {(e.month - 1) // 3 + 1}. Quartal {e.year}"
+        if r == "monat":
+            return "Stand " + ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September",
+                               "Oktober", "November", "Dezember"][e.month - 1] + f" {e.year}"
+        return f"Stand KW {e.isocalendar()[1]}/{e.isocalendar()[0]}"
+    def anfang_von(e):                     # erster Tag des Zeitraums, der am Tag e endet
+        if r == "woche":
+            return e - datetime.timedelta(days=6)
+        monate = {"jahr": 12, "halbjahr": 6, "quartal": 3, "monat": 1}.get(r, 12)
+        return plus_monate(datetime.date(e.year, e.month, 1), 1 - monate)
+    ende = ende_von(heute)
+    laenge = (ende - anfang_von(ende)).days + 1
+    vor = min(vor, max(1, laenge - 1))
+    ab = ende - datetime.timedelta(days=vor - 1)
+    if heute >= ab:
+        return ab, "info", name(ende)
+    vorher = anfang_von(ende) - datetime.timedelta(days=1)          # Ende des letzten Zeitraums
+    if (heute - vorher).days > min(31, laenge - vor):                # rot höchstens etwa einen Monat lang
+        return None
+    return vorher - datetime.timedelta(days=vor - 1), "rot", name(vorher)
+
 def stunde(was, standard=7):
     try:
         return max(0, min(23, int(meta_get(was + "_stunde") or standard)))
@@ -2233,6 +2276,8 @@ def aktiv(was):
     v = meta_get(was + "_aktiv")
     if v in ("0", "1"):
         return v == "1"
+    if was == "stand":
+        return True                       # Stand-Erinnerung ist von Anfang an an
     return bool(meta_get({"po": "po_user", "mail": "mail_server", "usb": "backup_pfad"}[was]).strip())
 
 def rhythmus(was):
@@ -2243,6 +2288,11 @@ def rhythmus(was):
         alt = meta_get("po_rhythmus", "standard") if was == "po" else meta_get("mail_rhythmus", "aus")
         v = {"standard": "neu,woche", "wie_push": "neu,woche", "nur_neu": "neu", "woche": "woche", "monat": "monat"}.get(alt, "")
     return set(filter(None, v.split(",")))
+
+def version_zahl(v):
+    """'2026.12.04-10' -> (2026, 12, 4, 10) – so ist -10 neuer als -9."""
+    import re
+    return tuple(int(x) for x in re.findall(r"\d+", v or ""))
 
 def version_de(v):
     """'2026.12.04-6' -> '04.12.2026-6' (nur für die Anzeige; intern bleibt das sortierbare Format)."""
@@ -2304,8 +2354,12 @@ def einstellungen():
                 meta_set(k, (f.get(k) or "").strip())
             if "mail_konto" in f or "mail_user" in f:
                 meta_set("mail_user", (f.get("mail_konto") or f.get("mail_user") or "").strip())
-            for was in ("po", "mail", "usb"):
+            for was in ("po", "mail", "usb", "stand"):
                 meta_set(was + "_aktiv", "1" if f.get(was + "_aktiv") else "0")
+            if f.get("stand_rhythmus") in dict(STAND_RHYTHMEN):
+                meta_set("stand_rhythmus", f.get("stand_rhythmus"))
+            if (f.get("stand_vorlauf") or "").strip().isdigit():
+                meta_set("stand_vorlauf", str(max(1, min(30, int(f.get("stand_vorlauf"))))))
             for was in ("po", "mail"):
                 if f.get(was + "_stunde", "").isdigit():
                     meta_set(was + "_stunde", f.get(was + "_stunde"))
@@ -2325,7 +2379,7 @@ def einstellungen():
         elif f.get("art") == "update_suchen":
             try:
                 _, neu = update_holen()
-                if neu > VERSION:
+                if version_zahl(neu) > version_zahl(VERSION):
                     meldung = ("warn", f"Neue Version {version_de(neu)} verfügbar (installiert: {version_de(VERSION)}). Unten auf „Jetzt aktualisieren“ tippen.")
                     meta_set("update_neu", neu)
                 else:
@@ -2407,6 +2461,14 @@ def einstellungen():
       {{ hinweis('mailtest') }}
     </div>
 
+    {{ schalter('stand', 'Erinnerung: Stunden-/km-Stand', v.stand_aktiv) }}
+    <div class="teil" id="teil-stand" {% if not v.stand_aktiv %}hidden{% endif %}>
+      <div class="muted">Oben auf der Startseite erscheint ein Hinweis, bei welchen Maschinen der Stand noch eingetragen werden muss – erst blau, nach Ablauf rot.</div>
+      <label class="f">Wie oft?<select name="stand_rhythmus">
+        {% for k, t in stand_rhythmen %}<option value="{{k}}" {% if v.stand_rhythmus == k %}selected{% endif %}>{{t}}</option>{% endfor %}</select></label>
+      <label class="f">Wie viele Tage vorher erinnern?<input name="stand_vorlauf" inputmode="numeric" value="{{ v.stand_vorlauf }}"></label>
+    </div>
+
     {{ schalter('usb', 'Sicherung auf USB-Stick', v.usb_aktiv) }}
     <div class="teil" id="teil-usb" {% if not v.usb_aktiv %}hidden{% endif %}>
       <div class="muted">Jeden Morgen um 7 Uhr: Datenbank und Fotos auf den Stick, die letzten 14 Tage bleiben.</div>
@@ -2424,7 +2486,7 @@ def einstellungen():
     <div class="muted">Installiert: Version {{ version_de(version) }}</div>
     <button class="btn dark">Nach Update suchen</button>
     {{ hinweis('update_suchen') }}
-    {% if v.update_neu and v.update_neu > version %}<button class="btn" form="f-update" onclick="return confirm('Version {{ version_de(v.update_neu) }} jetzt einspielen? Deine Daten bleiben erhalten.')">Jetzt aktualisieren auf {{ version_de(v.update_neu) }}</button>{% endif %}
+    {% if v.update_neu and version_zahl(v.update_neu) > version_zahl(version) %}<button class="btn" form="f-update" onclick="return confirm('Version {{ version_de(v.update_neu) }} jetzt einspielen? Deine Daten bleiben erhalten.')">Jetzt aktualisieren auf {{ version_de(v.update_neu) }}</button>{% endif %}
   </form>
   <form method="post" id="f-update"><input type="hidden" name="art" value="update_jetzt"></form>
   <form method="post" id="f-test"><input type="hidden" name="art" value="test"></form>
@@ -2435,11 +2497,13 @@ def einstellungen():
     c.addEventListener('change', function(){ document.getElementById('teil-' + c.dataset.teil).hidden = !c.checked; });
   });
   </script>
-</main>""", meldung=meldung, version=VERSION, version_de=version_de, v=dict({k: meta_get(k) for k in ("betrieb", "update_url", "update_neu", "po_user", "po_token", "backup_pfad", "app_url", "backup_status",
+</main>""", meldung=meldung, version=VERSION, version_de=version_de, version_zahl=version_zahl, v=dict({k: meta_get(k) for k in ("betrieb", "update_url", "update_neu", "po_user", "po_token", "backup_pfad", "app_url", "backup_status",
                                          "mail_server", "mail_port", "mail_user", "mail_von", "mail_an")},
                      mail_pw_da=bool(meta_get("mail_pw")), po_wann=rhythmus("po"), mail_wann=rhythmus("mail"),
                      po_aktiv=aktiv("po"), mail_aktiv=aktiv("mail"), usb_aktiv=aktiv("usb"),
-                     po_stunde=stunde("po"), mail_stunde=stunde("mail")))
+                     po_stunde=stunde("po"), mail_stunde=stunde("mail"), stand_aktiv=aktiv("stand"),
+                     stand_rhythmus=meta_get("stand_rhythmus") or "jahr", stand_vorlauf=meta_get("stand_vorlauf") or "7"),
+                stand_rhythmen=STAND_RHYTHMEN)
 
 
 def zeitplan_starten():
