@@ -6,7 +6,7 @@ import sqlite3, datetime, os, secrets, time
 from flask import Flask, request, redirect, render_template_string, g, abort, session, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
-VERSION = "2026.12.04-9.6"
+VERSION = "2026.12.04-9.7"
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -653,14 +653,14 @@ def login():
 PW_FORM = """
 <header><a class="back" href="/">‹ Alle Maschinen</a><h1>Mein Konto</h1></header>
 <main>
-<form class="box" method="post" autocomplete="off"><input type="hidden" name="art" value="benachrichtigung">
+{% if po_an or mail_an %}<form class="box" method="post" autocomplete="off"><input type="hidden" name="art" value="benachrichtigung">
   <h2>Benachrichtigungen für mich</h2>
   <div class="muted">Trag ein, worüber du Fällige Kundendienste, TÜV und die Übersicht bekommen willst. Leer lassen = nichts bekommen.</div>
-  <label class="f">Mein Pushover User Key <span class="muted">(aus der Pushover-App bzw. pushover.net)</span><input name="po_key" value="{{ g.user.po_key or '' }}" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true"></label>
-  <label class="f">Meine E-Mail-Adresse<input name="mail" value="{{ g.user.mail or '' }}" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true"></label>
+  {% if po_an %}<label class="f">Mein Pushover User Key <span class="muted">(aus der Pushover-App bzw. pushover.net)</span><input name="po_key" value="{{ g.user.po_key or '' }}" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true"></label>{% endif %}
+  {% if mail_an %}<label class="f">Meine E-Mail-Adresse<input name="mail" value="{{ g.user.mail or '' }}" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true"></label>{% endif %}
   <button class="btn">Speichern</button>
   {% if ok == 'b' %}<div class="hint ok" id="meldung"><b>Gespeichert.</b></div>{% endif %}
-</form>
+</form>{% endif %}
 <form class="box" method="post"><input type="hidden" name="art" value="pw">
   <h2>Passwort ändern</h2>
   <div class="muted">Angemeldet als {{ g.user.name }}</div>
@@ -673,17 +673,23 @@ PW_FORM = """
 </form>
 </main>"""
 
+def benachrichtigung_speichern(uid, f):
+    """Nur die Felder ändern, die auch angezeigt wurden (ausgeblendete bleiben erhalten)."""
+    if "po_key" in f:
+        db().execute("UPDATE benutzer SET po_key=? WHERE id=?", ((f.get("po_key") or "").strip(), uid))
+    if "mail" in f:
+        mail = (f.get("mail") or "").strip()
+        db().execute("UPDATE benutzer SET mail=? WHERE id=?", (mail if "@" in mail else "", uid))
+
 @app.route("/passwort", methods=["GET", "POST"])
 def passwort():
     fehler, ok = None, False
     if request.method == "POST" and request.form.get("art") == "benachrichtigung":
         f = request.form
-        mail = (f.get("mail") or "").strip()
-        db().execute("UPDATE benutzer SET po_key=?, mail=? WHERE id=?",
-                     ((f.get("po_key") or "").strip(), mail if "@" in mail else "", g.user["id"]))
+        benachrichtigung_speichern(g.user["id"], f)
         db().commit()
         g.user = db().execute("SELECT * FROM benutzer WHERE id=?", (g.user["id"],)).fetchone()
-        return page(PW_FORM, fehler=None, ok="b")
+        return page(PW_FORM, fehler=None, ok="b", po_an=aktiv("po"), mail_an=aktiv("mail"))
     if request.method == "POST":
         f = request.form
         if not check_password_hash(g.user["pw_hash"], f.get("alt", "")):
@@ -695,7 +701,7 @@ def passwort():
                 db().execute("UPDATE benutzer SET pw_hash=? WHERE id=?", (generate_password_hash(f["pw"]), g.user["id"]))
                 db().commit()
                 ok = True
-    return page(PW_FORM, fehler=fehler, ok=ok)
+    return page(PW_FORM, fehler=fehler, ok=ok, po_an=aktiv("po"), mail_an=aktiv("mail"))
 
 BENUTZER = """
 <header><a class="back" href="/">‹ Alle Maschinen</a><h1>Benutzer</h1></header>
@@ -708,10 +714,10 @@ BENUTZER = """
       <details class="tick"><summary class="row">
         <div class="grow"><div class="t">{{u.name}}</div><div class="s">{{ 'Admin' if u.admin else 'Benutzer' }}{% if not u.admin %} · {{ 'darf löschen' if u.loeschen else 'darf nicht löschen' }} · {{ 'darf Vorlagen bearbeiten/löschen' if u.vorlagen else 'Vorlagen nur anlegen' }} · {{ 'darf drucken' if u.drucken != 0 else 'darf nicht drucken' }}{% endif %}{% if u.id == g.user.id %} · das bist du{% endif %}</div></div>
         <span class="muted">bearbeiten</span></summary>
-        <form method="post" class="list" style="margin-top:10px" autocomplete="off"><input type="hidden" name="art" value="benachrichtigung"><input type="hidden" name="uid" value="{{u.id}}">
-          <label class="f">Pushover User Key von {{u.name}}<input name="po_key" value="{{ u.po_key or '' }}" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true"></label>
-          <label class="f">E-Mail von {{u.name}}<input name="mail" value="{{ u.mail or '' }}" inputmode="email" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true"></label>
-          <button class="btn dark">Benachrichtigungen speichern</button></form>
+        {% if po_an or mail_an %}<form method="post" class="list" style="margin-top:10px" autocomplete="off"><input type="hidden" name="art" value="benachrichtigung"><input type="hidden" name="uid" value="{{u.id}}">
+          {% if po_an %}<label class="f">Pushover User Key von {{u.name}}<input name="po_key" value="{{ u.po_key or '' }}" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true"></label>{% endif %}
+          {% if mail_an %}<label class="f">E-Mail von {{u.name}}<input name="mail" value="{{ u.mail or '' }}" inputmode="email" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true"></label>{% endif %}
+          <button class="btn dark">Benachrichtigungen speichern</button></form>{% endif %}
         <form method="post" class="list" style="margin-top:10px"><input type="hidden" name="art" value="pw"><input type="hidden" name="uid" value="{{u.id}}">
           <label class="f">Neues Passwort für {{u.name}}<input type="password" name="pw" required autocomplete="new-password"></label>
           <button class="btn">Passwort setzen</button></form>
@@ -769,9 +775,7 @@ def benutzer():
             db().execute("UPDATE benutzer SET admin = 1 - COALESCE(admin,0) WHERE id=?", (f["uid"],))
             ok = "Gespeichert."
         elif f["art"] == "benachrichtigung":
-            mail = (f.get("mail") or "").strip()
-            db().execute("UPDATE benutzer SET po_key=?, mail=? WHERE id=?",
-                         ((f.get("po_key") or "").strip(), mail if "@" in mail else "", f["uid"]))
+            benachrichtigung_speichern(f["uid"], f)
             ok = "Benachrichtigungen gespeichert."
         elif f["art"] == "drucken":
             db().execute("UPDATE benutzer SET drucken = 1 - COALESCE(drucken,1) WHERE id=? AND admin=0", (f["uid"],))
@@ -786,7 +790,7 @@ def benutzer():
             ok = "Benutzer gelöscht."
         db().commit()
     liste = db().execute("SELECT * FROM benutzer ORDER BY name").fetchall()
-    return page(BENUTZER, liste=liste, fehler=fehler, ok=ok)
+    return page(BENUTZER, liste=liste, fehler=fehler, ok=ok, po_an=aktiv("po"), mail_an=aktiv("mail"))
 
 @app.route("/logout")
 def logout():
