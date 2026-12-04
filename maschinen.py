@@ -6,7 +6,7 @@ import sqlite3, datetime, os, secrets, time
 from flask import Flask, request, redirect, render_template_string, g, abort, session, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
-VERSION = "2026.12.04-9.3"
+VERSION = "2026.12.04-9.4"
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -810,7 +810,40 @@ def index():
     return page("""
 <header>
   <div class="row between" style="align-items:center"><div>{% if betrieb %}<div style="font-size:15px;font-weight:600;opacity:.8;margin-bottom:-6px">{{ betrieb }}</div>{% endif %}<h1 style="margin:0;line-height:52px">Maschinen</h1></div><a href="/neu" aria-label="Neue Maschine" style="display:flex;align-items:center;justify-content:center;width:52px;height:52px;flex:none"><img src="/bild/neu.png" alt="" style="width:52px;height:52px;display:block"></a></div>
-  <form method="get" style="margin-top:14px"><input name="q" value="{{q}}" placeholder="Maschine, Arbeit oder Teil suchen"></form>
+  <form method="get" style="margin-top:14px;position:relative" autocomplete="off"><input name="q" id="suche" value="{{q}}" placeholder="Maschine, Arbeit oder Teil suchen" autocomplete="off" autocorrect="off" spellcheck="false">
+    <div id="vorschlag" hidden style="position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:20;background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:0 8px 24px rgba(0,0,0,.25);overflow:hidden;max-height:60vh;overflow-y:auto"></div></form>
+  <script>
+  (function(){
+    var feld = document.getElementById('suche'), box = document.getElementById('vorschlag'), timer = null, nr = 0;
+    var farbe = {Maschine: '#24452E', Arbeit: '#1F3F66', Teil: '#8A4B08'};
+    function esc(t){ return String(t).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+    function zeigen(liste){
+      if (!liste.length) { box.innerHTML = '<div style="padding:12px 14px;color:var(--muted);font-size:14px">Nichts gefunden – Enter sucht trotzdem.</div>'; box.hidden = false; return; }
+      box.innerHTML = liste.map(function(v){
+        return '<a href="' + v.url + '" style="display:flex;gap:10px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line2);color:var(--fg);text-decoration:none">'
+          + '<span style="font-size:11px;font-weight:700;color:#fff;background:' + farbe[v.art] + ';border-radius:6px;padding:2px 6px;flex:none">' + v.art + '</span>'
+          + '<span style="min-width:0"><span style="display:block;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(v.text) + '</span>'
+          + (v.zusatz ? '<span style="display:block;font-size:13px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(v.zusatz) + '</span>' : '')
+          + '</span></a>';
+      }).join('');
+      box.hidden = false;
+    }
+    feld.addEventListener('input', function(){
+      clearTimeout(timer);
+      var q = feld.value.trim();
+      if (!q) { box.hidden = true; return; }
+      timer = setTimeout(function(){
+        var meine = ++nr;
+        fetch('/vorschlaege?q=' + encodeURIComponent(q), {credentials: 'same-origin'})
+          .then(function(r){ return r.json(); })
+          .then(function(l){ if (meine === nr && feld.value.trim()) zeigen(l); })
+          .catch(function(){});
+      }, 200);
+    });
+    document.addEventListener('click', function(e){ if (!e.target.closest('#vorschlag') && e.target !== feld) box.hidden = true; });
+    feld.addEventListener('keydown', function(e){ if (e.key === 'Escape') box.hidden = true; });
+  })();
+  </script>
 </header>
 <main>
   {% for m, ww in faellig %}
@@ -1790,6 +1823,33 @@ def teile():
   </div>
   {% endfor %}
 </main>""", gruppen=gruppen, bestell=bestell, lieferanten=lieferanten)
+
+
+@app.route("/vorschlaege")
+def vorschlaege():
+    """Vorschläge für die Suche, während man tippt (Maschinen, Arbeiten, Teile)."""
+    q = (request.args.get("q") or "").strip()
+    if len(q) < 1:
+        return jsonify([])
+    l = f"%{q}%"
+    out = []
+    for m in db().execute("""SELECT id, name, kennzeichen, nummer, typ FROM maschine
+                             WHERE name LIKE ? OR kennzeichen LIKE ? OR nummer LIKE ? OR typ LIKE ?
+                             ORDER BY name LIMIT 5""", (l, l, l, l)):
+        out.append({"art": "Maschine", "text": m["name"], "zusatz": " · ".join(x for x in (m["kennzeichen"], m["typ"]) if x),
+                    "url": f"/m/{m['id']}"})
+    if len(q) >= 2:
+        for r in db().execute("""SELECT r.beschreibung, r.erledigt, r.datum, m.name, m.id FROM reparatur r
+                                 JOIN maschine m ON m.id=r.maschine_id WHERE r.beschreibung LIKE ?
+                                 ORDER BY r.erledigt, r.datum DESC LIMIT 5""", (l,)):
+            out.append({"art": "Arbeit", "text": r["beschreibung"], "url": f"/m/{r['id']}",
+                        "zusatz": r["name"] + (" · erledigt " + datum_de(r["datum"]) if r["erledigt"] else " · offen")})
+        for t in db().execute("""SELECT t.name, t.nummer, t.status, m.name AS mname, m.id FROM teil t
+                                 JOIN maschine m ON m.id=t.maschine_id WHERE t.name LIKE ? OR t.nummer LIKE ?
+                                 ORDER BY t.status='erhalten', t.name LIMIT 5""", (l, l)):
+            out.append({"art": "Teil", "text": t["name"], "url": f"/m/{t['id']}",
+                        "zusatz": t["mname"] + (" · Nr. " + t["nummer"] if t["nummer"] else "") + " · " + t["status"]})
+    return jsonify(out)
 
 
 @app.route("/arbeiten")
