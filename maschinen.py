@@ -6,7 +6,7 @@ import sqlite3, datetime, os, secrets, time
 from flask import Flask, request, redirect, render_template_string, g, abort, session, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
-VERSION = "2026.12.04-4"
+VERSION = "2026.12.04-6"
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -2168,19 +2168,37 @@ def faellig_liste():
             out.append((f"tuev-{m['id']}-{m['tuev']}-{t['klasse']}", f"🚗 {m['name']}: {t['titel']} ({t['text']})"))
     return out
 
+def stunde(was, standard=7):
+    try:
+        return max(0, min(23, int(meta_get(was + "_stunde") or standard)))
+    except ValueError:
+        return standard
+
+def dran(was, std):
+    """True, wenn die eingestellte Uhrzeit erreicht ist und es heute noch nicht gelaufen ist."""
+    heute = datetime.date.today().isoformat()
+    return datetime.datetime.now().hour >= std and meta_get(was + "_lauf") != heute
+
+def gelaufen(was):
+    meta_set(was + "_lauf", datetime.date.today().isoformat())
+
 def taeglich():
-    """Läuft jeden Morgen (systemd-Timer): Sicherung, Pushover-Erinnerung, E-Mail."""
+    """Wird regelmäßig aufgerufen (App selbst alle paar Minuten + systemd-Timer um 7 Uhr).
+    Jede Aufgabe läuft einmal am Tag, sobald ihre eingestellte Uhrzeit erreicht ist."""
     with app.test_request_context():
-        ok, meldung = sichern() if aktiv("usb") else (True, "")
-        if not ok and meta_get("po_user") and aktiv("po"):
-            pushover(f"⚠️ Datensicherung hat nicht geklappt: {meldung}", "Maschinen – Sicherung")
+        if aktiv("usb") and dran("usb", 7):
+            gelaufen("usb")
+            ok, meldung = sichern()
+            if not ok and meta_get("po_user") and aktiv("po"):
+                pushover(f"⚠️ Datensicherung hat nicht geklappt: {meldung}", "Maschinen – Sicherung")
         heute = datetime.date.today()
         montag = heute.weekday() == 0
         alles = faellig_liste()
         neu_keys = lambda key: [t for k, t in alles if k not in set(filter(None, meta_get(key).split("|")))]
         # Pushover
         po = rhythmus("po")
-        if meta_get("po_user") and po and aktiv("po"):
+        if meta_get("po_user") and po and aktiv("po") and dran("po", stunde("po")):
+            gelaufen("po")
             neu = neu_keys("po_gesendet")
             ueber = ("woche" in po and montag) or ("monat" in po and heute.day == 1)
             text = titel = None
@@ -2195,7 +2213,8 @@ def taeglich():
                     meta_set("po_gesendet", "|".join(k for k, _ in alles))
         # E-Mail
         ma = rhythmus("mail")
-        if ma and mail_empfaenger() and aktiv("mail"):
+        if ma and mail_empfaenger() and aktiv("mail") and dran("mail", stunde("mail")):
+            gelaufen("mail")
             neu = neu_keys("mail_gesendet")
             ueber = ("woche" in ma and montag) or ("monat" in ma and heute.day == 1)
             if ueber or ("neu" in ma and neu):
@@ -2282,6 +2301,9 @@ def einstellungen():
             for was in ("po", "mail", "usb"):
                 meta_set(was + "_aktiv", "1" if f.get(was + "_aktiv") else "0")
             for was in ("po", "mail"):
+                if f.get(was + "_stunde", "").isdigit():
+                    meta_set(was + "_stunde", f.get(was + "_stunde"))
+            for was in ("po", "mail"):
                 meta_set(was + "_wann", ",".join(x for x in ("neu", "woche", "monat") if x in f.getlist(was + "_wann")))
                 meta_set(was + "_wann_gesetzt", "1")
             if f.get("mail_pw"):                   # leer lassen = altes Passwort behalten
@@ -2337,6 +2359,8 @@ def einstellungen():
 .teil{display:flex;flex-direction:column;gap:12px}
 .teil[hidden]{display:none}
 </style>
+{% macro uhrzeit(was, gewaehlt) %}<label class="f">Uhrzeit<select name="{{was}}_stunde">
+      {% for h in range(24) %}<option value="{{h}}" {% if h == gewaehlt %}selected{% endif %}>{{ '%02d' % h }}:00 Uhr</option>{% endfor %}</select></label>{% endmacro %}
 {% macro wann_haken(was, gewaehlt) %}<div class="label" style="margin-top:4px">Wann senden? <span class="muted">(mehrere möglich, keiner = aus)</span></div>
     {% for k, t in [('neu','Sobald etwas neu fällig ist'),('woche','Jeden Montag eine Übersicht'),('monat','Jeden Monat am 1. eine Übersicht')] %}
     <label class="row" style="font-size:15px;min-height:38px;gap:10px"><input type="checkbox" name="{{was}}_wann" value="{{k}}" {% if k in gewaehlt %}checked{% endif %} style="width:22px;height:22px"> {{t}}</label>{% endfor %}{% endmacro %}
@@ -2349,11 +2373,12 @@ def einstellungen():
 
     {{ schalter('po', 'Pushover-Benachrichtigung', v.po_aktiv) }}
     <div class="teil" id="teil-po" {% if not v.po_aktiv %}hidden{% endif %}>
-      <div class="muted">Kommt morgens um 7 Uhr aufs Handy, wenn Kundendienst oder TÜV fällig ist.</div>
+      <div class="muted">Kommt aufs Handy, wenn Kundendienst oder TÜV fällig ist – zur eingestellten Uhrzeit.</div>
       {{ wann_haken('po', v.po_wann) }}
+      {{ uhrzeit('po', v.po_stunde) }}
       <label class="f">User Key <span class="muted">(oben auf pushover.net nach dem Anmelden)</span><input name="po_user" value="{{ v.po_user }}" autocomplete="off" autocapitalize="off"></label>
       <label class="f">API Token <span class="muted">(von der Anwendung „Maschinen“)</span><input name="po_token" value="{{ v.po_token }}" autocomplete="off" autocapitalize="off"></label>
-      <div class="row" style="gap:10px"><button class="btn dark grow" form="f-test">Test-Nachricht</button><button class="btn dark grow" form="f-faellig">Fälliges jetzt senden</button></div>
+      <button class="btn dark" form="f-test">Test-Nachricht</button>
       {{ hinweis('po') }}
     </div>
 
@@ -2361,6 +2386,7 @@ def einstellungen():
     <div class="teil" id="teil-mail" {% if not v.mail_aktiv %}hidden{% endif %}>
       <div class="muted">Schickt eine Übersicht mit Fälligem, offenen Teilen und offenen Arbeiten an alle Empfänger, mit PDF im Anhang.</div>
       {{ wann_haken('mail', v.mail_wann) }}
+      {{ uhrzeit('mail', v.mail_stunde) }}
       <label class="f">Empfänger <span class="muted">(eine Adresse pro Zeile)</span><textarea name="mail_an" style="height:90px" autocapitalize="off" placeholder="name@beispiel.de&#10;werkstatt@beispiel.de">{{ v.mail_an }}</textarea></label>
       <details {% if not v.mail_server %}open{% endif %}><summary>Mail-Konto zum Versenden</summary>
         <div class="list" style="gap:10px;margin-top:6px">
@@ -2396,7 +2422,6 @@ def einstellungen():
   </form>
   <form method="post" id="f-update"><input type="hidden" name="art" value="update_jetzt"></form>
   <form method="post" id="f-test"><input type="hidden" name="art" value="test"></form>
-  <form method="post" id="f-faellig"><input type="hidden" name="art" value="faellig"></form>
   <form method="post" id="f-mailtest"><input type="hidden" name="art" value="mailtest"></form>
   <form method="post" id="f-sichern"><input type="hidden" name="art" value="sichern"></form>
   <script>
@@ -2407,8 +2432,27 @@ def einstellungen():
 </main>""", meldung=meldung, version=VERSION, v=dict({k: meta_get(k) for k in ("betrieb", "update_url", "update_neu", "po_user", "po_token", "backup_pfad", "app_url", "backup_status",
                                          "mail_server", "mail_port", "mail_user", "mail_von", "mail_an")},
                      mail_pw_da=bool(meta_get("mail_pw")), po_wann=rhythmus("po"), mail_wann=rhythmus("mail"),
-                     po_aktiv=aktiv("po"), mail_aktiv=aktiv("mail"), usb_aktiv=aktiv("usb")))
+                     po_aktiv=aktiv("po"), mail_aktiv=aktiv("mail"), usb_aktiv=aktiv("usb"),
+                     po_stunde=stunde("po"), mail_stunde=stunde("mail")))
 
+
+def zeitplan_starten():
+    """Prüft alle 5 Minuten, ob Sicherung, Pushover oder Mail dran sind – auch ohne systemd-Timer.
+    Eine Sperrdatei sorgt dafür, dass bei mehreren Gunicorn-Prozessen nur einer arbeitet."""
+    import threading, fcntl
+    def schleife():
+        time.sleep(60)
+        while True:
+            try:
+                with open(os.path.join(HIER, ".zeitplan.lock"), "w") as sperre:
+                    fcntl.flock(sperre, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    taeglich()
+            except BlockingIOError:
+                pass
+            except Exception as e:
+                print("Zeitplan-Fehler:", e)
+            time.sleep(300)
+    threading.Thread(target=schleife, daemon=True).start()
 
 def einrichten():
     """Wird beim Laden ausgeführt – egal ob mit Gunicorn oder direkt gestartet."""
@@ -2422,6 +2466,9 @@ def einrichten():
     return https
 
 HTTPS = einrichten()
+import sys as _sys
+if "--taeglich" not in _sys.argv and os.environ.get("MASCHINEN_KEIN_ZEITPLAN") != "1":
+    zeitplan_starten()
 
 # Start: am besten mit Gunicorn (siehe Anleitung). Direkt geht es zum Testen auch:
 if __name__ == "__main__":
