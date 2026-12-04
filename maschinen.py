@@ -6,7 +6,7 @@ import sqlite3, datetime, os, secrets, time
 from flask import Flask, request, redirect, render_template_string, g, abort, session, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
-VERSION = "2026.12.04-9.4"
+VERSION = "2026.12.04-9.5"
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -831,7 +831,7 @@ def index():
     feld.addEventListener('input', function(){
       clearTimeout(timer);
       var q = feld.value.trim();
-      if (!q) { box.hidden = true; return; }
+      if (q.length < 2) { box.hidden = true; return; }
       timer = setTimeout(function(){
         var meine = ++nr;
         fetch('/vorschlaege?q=' + encodeURIComponent(q), {credentials: 'same-origin'})
@@ -1829,7 +1829,7 @@ def teile():
 def vorschlaege():
     """Vorschläge für die Suche, während man tippt (Maschinen, Arbeiten, Teile)."""
     q = (request.args.get("q") or "").strip()
-    if len(q) < 1:
+    if len(q) < 2:                       # Vorschläge erst ab dem 2. Buchstaben
         return jsonify([])
     l = f"%{q}%"
     out = []
