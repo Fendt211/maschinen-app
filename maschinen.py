@@ -6,7 +6,7 @@ import sqlite3, datetime, os, secrets, time
 from flask import Flask, request, redirect, render_template_string, g, abort, session, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
-VERSION = "2026.12.05-1"
+VERSION = "2026.12.05-2"
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -724,7 +724,9 @@ BENUTZER = """
           {% if po_an %}<label class="f">Pushover User Key von {{u.name}}<input name="po_key" value="{{ u.po_key or '' }}" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true"></label>{% endif %}
           {% if mail_an %}<label class="f">E-Mail von {{u.name}}<input name="mail" value="{{ u.mail or '' }}" inputmode="email" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true"></label>{% endif %}
           <label class="f">Was bekommt {{u.name}} automatisch?<select name="empf">{% for k, t in empf_arten %}<option value="{{k}}" {% if (u.empf or 'alles') == k %}selected{% endif %}>{{t}}</option>{% endfor %}</select></label>
-          <button class="btn dark">Benachrichtigungen speichern</button></form>{% endif %}
+          <button class="btn dark">Benachrichtigungen speichern</button></form>
+        {% if (po_an and u.po_key) or (mail_an and u.mail) %}<form class="senden" style="display:flex;flex-direction:column;gap:6px;margin-top:8px"><input type="hidden" name="was" value="uebersicht"><input type="hidden" name="uid" value="{{u.id}}">
+          <button class="btn">📤 Übersicht jetzt an {{u.name}} senden</button><div class="ergebnis"></div></form>{% endif %}{% endif %}
         <form method="post" class="list" style="margin-top:10px"><input type="hidden" name="art" value="pw"><input type="hidden" name="uid" value="{{u.id}}">
           <label class="f">Neues Passwort für {{u.name}}<input type="password" name="pw" required autocomplete="new-password"></label>
           <button class="btn">Passwort setzen</button></form>
@@ -754,7 +756,7 @@ BENUTZER = """
     <label class="row" style="font-size:15px;min-height:40px"><input type="checkbox" name="admin" style="width:22px;height:22px"> Admin (darf alles, auch Benutzer verwalten)</label>
     <button class="btn">Anlegen</button>
   </form>
-</main>"""
+</main>{{ SENDEN_JS|safe }}"""
 
 @app.route("/benutzer", methods=["GET", "POST"])
 def benutzer():
@@ -1947,15 +1949,21 @@ def senden():
             if t["mname"] != letzte:
                 z += (["", t["mname"] + ":"] if z else [t["mname"] + ":"]); letzte = t["mname"]
             z.append(f"– {t['name']}{', Nr. ' + t['nummer'] if t['nummer'] else ''}")
+    elif f.get("was") == "uebersicht":
+        titel = f"Übersicht {datetime.date.today():%d.%m.%Y}"
+        z = [f"{absender} hat dir die aktuelle Übersicht geschickt.", ""] + [bericht()[0]]
     else:
         abort(400)
-    text = "\n".join(z) + f"\n\nGeschickt von {absender}"
+    text = "\n".join(z) + ("" if f.get("was") == "uebersicht" else f"\n\nGeschickt von {absender}")
     ergebnisse, ok_irgendwo = [], False
     if aktiv("po") and (u["po_key"] or "").strip() and meta_get("po_token").strip():
-        ok, msg = pushover(text, "Maschinen – " + titel, an=[u["po_key"].strip()])
+        po_text = text
+        if f.get("was") == "uebersicht":
+            po_text = "\n".join(t for _, t in faellig_liste()) or "Zurzeit ist nichts fällig. 👍"
+        ok, msg = pushover(po_text, "Maschinen – " + titel, an=[u["po_key"].strip()])
         ok_irgendwo |= ok; ergebnisse.append("Pushover " + ("✓" if ok else "✗ " + msg))
     if aktiv("mail") and "@" in (u["mail"] or "") and meta_get("mail_server").strip():
-        ok, msg = mail_senden("Maschinen – " + titel, text, an=[u["mail"].strip()], anhang=False)
+        ok, msg = mail_senden("Maschinen – " + titel, text, an=[u["mail"].strip()], anhang=f.get("was") == "uebersicht")
         ok_irgendwo |= ok; ergebnisse.append("Mail " + ("✓" if ok else "✗ " + msg))
     if not ergebnisse:
         return jsonify(ok=False, text=f"{u['name']} hat weder Pushover noch Mail eingetragen.")
@@ -2051,11 +2059,13 @@ def pushover(text, titel="Maschinen", an=None):
             return False, f"Keine Verbindung zu Pushover ({e.__class__.__name__})."
 
 EMPF_ARTEN = [("alles", "Alles: Fälliges und Übersichten"), ("faellig", "Nur wenn etwas fällig ist"),
+              ("uebersicht", "Nur die Übersicht (Woche/Monat)"),
               ("direkt", "Nichts automatisch – nur was man ihm schickt")]
 
 def _benutzer_empf(spalte, art):
-    """Benutzer-Empfänger. art: None = alle, 'uebersicht' = nur 'alles', 'faellig' = 'alles' + 'faellig'."""
-    erlaubt = {None: ("alles", "faellig", "direkt"), "uebersicht": ("alles",), "faellig": ("alles", "faellig")}[art]
+    """Benutzer-Empfänger. art: None = alle, 'uebersicht' = 'alles' + 'uebersicht', 'faellig' = 'alles' + 'faellig'."""
+    erlaubt = {None: ("alles", "faellig", "uebersicht", "direkt"), "uebersicht": ("alles", "uebersicht"),
+               "faellig": ("alles", "faellig")}[art]
     return [r[0].strip() for r in sqlite3.connect(DB).execute(
         f"SELECT {spalte} FROM benutzer WHERE {spalte} IS NOT NULL AND trim({spalte})!='' AND COALESCE(empf,'alles') IN ({','.join('?' * len(erlaubt))})",
         erlaubt)]
