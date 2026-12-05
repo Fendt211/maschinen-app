@@ -6,7 +6,7 @@ import sqlite3, datetime, os, secrets, time
 from flask import Flask, request, redirect, render_template_string, g, abort, session, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
-VERSION = "2026.12.04-9.7"
+VERSION = "2026.12.05-1"
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -122,6 +122,8 @@ def init_db():
     bcols = [r[1] for r in c.execute("PRAGMA table_info(benutzer)")]
     if "po_key" not in bcols:
         c.execute("ALTER TABLE benutzer ADD COLUMN po_key TEXT")     # eigener Pushover-Key (optional)
+    if "empf" not in bcols:
+        c.execute("ALTER TABLE benutzer ADD COLUMN empf TEXT DEFAULT 'alles'")   # alles | faellig | direkt
     if "mail" not in bcols:
         c.execute("ALTER TABLE benutzer ADD COLUMN mail TEXT")       # eigene Mailadresse (optional)
     if "drucken" not in [r[1] for r in c.execute("PRAGMA table_info(benutzer)")]:
@@ -339,6 +341,7 @@ def page(tpl, **kw):
     kw.setdefault("darf_loeschen", darf_loeschen())
     kw.setdefault("darf_vorlagen", darf_vorlagen())
     kw.setdefault("darf_drucken", darf_drucken())
+    kw.setdefault("SENDEN_JS", SENDEN_JS)
     kw.setdefault("std", std)
     return render_template_string(BASE, body=render_template_string(tpl, **kw))
 
@@ -653,7 +656,7 @@ def login():
 PW_FORM = """
 <header><a class="back" href="/">‹ Alle Maschinen</a><h1>Mein Konto</h1></header>
 <main>
-{% if po_an or mail_an %}<form class="box" method="post" autocomplete="off"><input type="hidden" name="art" value="benachrichtigung">
+{% if (po_an or mail_an) and selbst %}<form class="box" method="post" autocomplete="off"><input type="hidden" name="art" value="benachrichtigung">
   <h2>Benachrichtigungen für mich</h2>
   <div class="muted">Trag ein, worüber du Fällige Kundendienste, TÜV und die Übersicht bekommen willst. Leer lassen = nichts bekommen.</div>
   {% if po_an %}<label class="f">Mein Pushover User Key <span class="muted">(aus der Pushover-App bzw. pushover.net)</span><input name="po_key" value="{{ g.user.po_key or '' }}" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true"></label>{% endif %}
@@ -680,16 +683,18 @@ def benachrichtigung_speichern(uid, f):
     if "mail" in f:
         mail = (f.get("mail") or "").strip()
         db().execute("UPDATE benutzer SET mail=? WHERE id=?", (mail if "@" in mail else "", uid))
+    if "empf" in f and f.get("empf") in dict(EMPF_ARTEN) and g.user["admin"]:
+        db().execute("UPDATE benutzer SET empf=? WHERE id=?", (f.get("empf"), uid))
 
 @app.route("/passwort", methods=["GET", "POST"])
 def passwort():
     fehler, ok = None, False
-    if request.method == "POST" and request.form.get("art") == "benachrichtigung":
+    if request.method == "POST" and request.form.get("art") == "benachrichtigung" and meta_get("selbst_eintragen", "1") != "0":
         f = request.form
         benachrichtigung_speichern(g.user["id"], f)
         db().commit()
         g.user = db().execute("SELECT * FROM benutzer WHERE id=?", (g.user["id"],)).fetchone()
-        return page(PW_FORM, fehler=None, ok="b", po_an=aktiv("po"), mail_an=aktiv("mail"))
+        return page(PW_FORM, fehler=None, ok="b", po_an=aktiv("po"), mail_an=aktiv("mail"), selbst=True)
     if request.method == "POST":
         f = request.form
         if not check_password_hash(g.user["pw_hash"], f.get("alt", "")):
@@ -701,7 +706,8 @@ def passwort():
                 db().execute("UPDATE benutzer SET pw_hash=? WHERE id=?", (generate_password_hash(f["pw"]), g.user["id"]))
                 db().commit()
                 ok = True
-    return page(PW_FORM, fehler=fehler, ok=ok, po_an=aktiv("po"), mail_an=aktiv("mail"))
+    return page(PW_FORM, fehler=fehler, ok=ok, po_an=aktiv("po"), mail_an=aktiv("mail"),
+                selbst=meta_get("selbst_eintragen", "1") != "0")
 
 BENUTZER = """
 <header><a class="back" href="/">‹ Alle Maschinen</a><h1>Benutzer</h1></header>
@@ -717,6 +723,7 @@ BENUTZER = """
         {% if po_an or mail_an %}<form method="post" class="list" style="margin-top:10px" autocomplete="off"><input type="hidden" name="art" value="benachrichtigung"><input type="hidden" name="uid" value="{{u.id}}">
           {% if po_an %}<label class="f">Pushover User Key von {{u.name}}<input name="po_key" value="{{ u.po_key or '' }}" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true"></label>{% endif %}
           {% if mail_an %}<label class="f">E-Mail von {{u.name}}<input name="mail" value="{{ u.mail or '' }}" inputmode="email" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true"></label>{% endif %}
+          <label class="f">Was bekommt {{u.name}} automatisch?<select name="empf">{% for k, t in empf_arten %}<option value="{{k}}" {% if (u.empf or 'alles') == k %}selected{% endif %}>{{t}}</option>{% endfor %}</select></label>
           <button class="btn dark">Benachrichtigungen speichern</button></form>{% endif %}
         <form method="post" class="list" style="margin-top:10px"><input type="hidden" name="art" value="pw"><input type="hidden" name="uid" value="{{u.id}}">
           <label class="f">Neues Passwort für {{u.name}}<input type="password" name="pw" required autocomplete="new-password"></label>
@@ -790,7 +797,7 @@ def benutzer():
             ok = "Benutzer gelöscht."
         db().commit()
     liste = db().execute("SELECT * FROM benutzer ORDER BY name").fetchall()
-    return page(BENUTZER, liste=liste, fehler=fehler, ok=ok, po_an=aktiv("po"), mail_an=aktiv("mail"))
+    return page(BENUTZER, liste=liste, fehler=fehler, ok=ok, po_an=aktiv("po"), mail_an=aktiv("mail"), empf_arten=EMPF_ARTEN)
 
 @app.route("/logout")
 def logout():
@@ -1547,6 +1554,9 @@ def maschine(mid):
         <form method="post" class="row" style="margin-top:8px"><input type="hidden" name="art" value="teil"><input type="hidden" name="rep_id" value="{{a.id}}">
           <input name="name" required placeholder="Teil für diese Arbeit hinzufügen"><button class="btn" style="background:var(--card);color:var(--accent);border:1px solid var(--eingabe)" aria-label="Teil hinzufügen">+</button></form>
         <label style="display:inline-flex;align-items:center;gap:4px;font-size:13px;color:var(--muted);cursor:pointer;margin-top:6px"title="Foto hinzufügen" aria-label="Foto hinzufügen"><span style="font-size:18px;line-height:1">📷</span><input type="file" accept="image/*" class="fotoinput" data-rid="{{a.id}}" style="display:none"></label>
+        {% if ziele %}<form class="senden" style="display:flex;flex-direction:column;gap:6px;margin-top:8px"><input type="hidden" name="was" value="arbeit"><input type="hidden" name="rid" value="{{a.id}}">
+          <div class="row" style="gap:8px"><select name="uid" class="grow" style="min-width:0"><option value="">📤 Senden an …</option>{% for z in ziele %}<option value="{{z.id}}">{{z.name}} ({{z.wege}})</option>{% endfor %}</select>
+          <button class="btn dark" style="flex:none">Senden</button></div><div class="ergebnis"></div></form>{% endif %}
         {% if darf_loeschen %}<form method="post" onsubmit="return confirm('Arbeit löschen?')"><input type="hidden" name="art" value="rep_del"><input type="hidden" name="rid" value="{{a.id}}"><button class="del">Arbeit löschen</button></form>{% endif %}
       </details>
       {% if tl %}<div class="punkte">
@@ -1666,7 +1676,7 @@ def maschine(mid):
   {% if darf_drucken %}<a class="btn dark" href="/m/{{m.id}}/druck" style="text-decoration:none">🖨 Arbeitsliste drucken</a>{% endif %}
   {% if darf_loeschen %}<form method="post" onsubmit="return confirm('Maschine mit allen Einträgen löschen?')">
     <input type="hidden" name="art" value="del"><button class="del">Maschine löschen</button></form>{% endif %}
-</main>
+</main>{{ SENDEN_JS|safe }}
 <div id="fotoansicht" style="display:none;position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.92);flex-direction:column;align-items:center;justify-content:center;padding:calc(12px + env(safe-area-inset-top)) 12px calc(12px + env(safe-area-inset-bottom))">
   <img id="fa-bild" alt="Foto" style="max-width:100%;max-height:78vh;border-radius:8px">
   <div id="fa-info" style="color:#ddd;font-size:14px;margin-top:10px"></div>
@@ -1728,7 +1738,7 @@ def maschine(mid):
   }});
 })();
 </script>""", m=m, reps=reps, offen=offen, teile=teile, status=STATUS, w=w, jahre=jahre, std=std,
-        stunden_liste=stunden_liste, zahl=zahl, wl=wl, kd_teile=kd_teile, alter=alter, kategorien=KATEGORIEN, vorlagen=vorlagen, teile_je=teile_je, punkte_liste=punkte_liste, checklisten=checklisten, punkte=punkte, fotos=fotos,
+        stunden_liste=stunden_liste, zahl=zahl, wl=wl, kd_teile=kd_teile, alter=alter, kategorien=KATEGORIEN, vorlagen=vorlagen, teile_je=teile_je, ziele=senden_ziele(), punkte_liste=punkte_liste, checklisten=checklisten, punkte=punkte, fotos=fotos,
         km_akt=km_aktuell(mid) if m["kategorie"] == "selbst" else None, tuev=tuev_status(m), tuev_vorschlag=tuev_vorschlag(m),
         car=m["kategorie"] == "fzg", U="km" if m["kategorie"] == "fzg" else "Std.",
         SL="Kilometerstand" if m["kategorie"] == "fzg" else "Stundenstand", fehler=request.args.get("fehler"), heute=datetime.date.today().isoformat(),
@@ -1822,6 +1832,10 @@ def teile():
     {% if lieferanten|length > 1 %}<label class="f">Welche Teile?<select id="b-lief"><option value="__alle__">Alle „benötigt“-Teile ({{bestell|length}})</option>
       {% for l in lieferanten %}<option value="{{l}}">nur {{ l if l else 'ohne Lieferant' }}</option>{% endfor %}</select></label>{% endif %}
     <button class="btn" id="b-teilen" type="button">📤 Liste teilen (WhatsApp, Mail …)</button>
+    {% if ziele %}<div class="muted" style="margin-top:4px">Oder direkt in der App an einen Benutzer schicken:</div>
+    <form class="senden" style="display:flex;flex-direction:column;gap:6px;margin-top:8px"><input type="hidden" name="was" value="teile"><input type="hidden" name="lieferant" value="__alle__">
+          <div class="row" style="gap:8px"><select name="uid" class="grow" style="min-width:0"><option value="">📤 Senden an …</option>{% for z in ziele %}<option value="{{z.id}}">{{z.name}} ({{z.wege}})</option>{% endfor %}</select>
+          <button class="btn dark" style="flex:none">Senden</button></div><div class="ergebnis"></div></form>{% endif %}
     <div class="muted" id="b-info">Schickt alle Teile, die noch bestellt werden müssen, als fertigen Text.</div>
   </div>
   <script>
@@ -1857,7 +1871,7 @@ def teile():
     {% else %}<p class="s">Nichts.</p>{% endfor %}
   </div>
   {% endfor %}
-</main>""", gruppen=gruppen, bestell=bestell, lieferanten=lieferanten)
+</main>{{ SENDEN_JS|safe }}""", gruppen=gruppen, bestell=bestell, lieferanten=lieferanten, ziele=senden_ziele())
 
 
 @app.route("/vorschlaege")
@@ -1885,6 +1899,84 @@ def vorschlaege():
             out.append({"art": "Teil", "text": t["name"], "url": f"/m/{t['id']}",
                         "zusatz": t["mname"] + (" · Nr. " + t["nummer"] if t["nummer"] else "") + " · " + t["status"]})
     return jsonify(out)
+
+
+def senden_ziele():
+    """Benutzer, denen man etwas direkt schicken kann (Pushover-Key bzw. E-Mail eingetragen und Kanal an)."""
+    po = aktiv("po") and meta_get("po_token").strip()
+    ma = aktiv("mail") and meta_get("mail_server").strip()
+    out = []
+    for u in db().execute("SELECT id, name, po_key, mail FROM benutzer ORDER BY name"):
+        wege = (["Pushover"] if po and (u["po_key"] or "").strip() else []) + (["Mail"] if ma and "@" in (u["mail"] or "") else [])
+        if wege:
+            out.append({"id": u["id"], "name": u["name"], "wege": " + ".join(wege)})
+    return out
+
+@app.route("/senden", methods=["POST"])
+def senden():
+    """Eine Arbeit oder die Bestellliste direkt an einen Benutzer schicken."""
+    f = request.form
+    u = db().execute("SELECT * FROM benutzer WHERE id=?", (f.get("uid"),)).fetchone()
+    if not u:
+        return jsonify(ok=False, text="Bitte einen Empfänger auswählen.")
+    absender = g.user["name"]
+    if f.get("was") == "arbeit":
+        r = db().execute("""SELECT r.*, m.name AS mname, m.kennzeichen FROM reparatur r JOIN maschine m ON m.id=r.maschine_id
+                            WHERE r.id=?""", (f.get("rid"),)).fetchone()
+        if not r:
+            return jsonify(ok=False, text="Arbeit nicht gefunden.")
+        titel = f"Arbeit: {r['mname']}"
+        z = [f"{r['mname']}{' · ' + r['kennzeichen'] if r['kennzeichen'] else ''}", "", r["beschreibung"]]
+        pl = db().execute("SELECT * FROM punkt WHERE rep_id=? ORDER BY id", (r["id"],)).fetchall()
+        if pl:
+            z += [""] + [("✓ " if p_["erledigt"] else "☐ ") + p_["text"] for p_ in pl]
+        tl = db().execute("SELECT * FROM teil WHERE rep_id=? ORDER BY name", (r["id"],)).fetchall()
+        if tl:
+            z += ["", "Teile:"] + [f"– {t['name']}{', Nr. ' + t['nummer'] if t['nummer'] else ''} ({t['status']})" for t in tl]
+    elif f.get("was") == "teile":
+        lief = f.get("lieferant", "__alle__")
+        rows = db().execute("""SELECT t.*, m.name AS mname FROM teil t JOIN maschine m ON m.id=t.maschine_id
+                               WHERE t.status='benötigt' ORDER BY m.name, t.name""").fetchall()
+        if lief != "__alle__":
+            rows = [t for t in rows if (t["lieferant"] or "").strip() == lief]
+        if not rows:
+            return jsonify(ok=False, text="Keine Teile zum Bestellen.")
+        titel = "Teile bestellen" + (f" bei {lief}" if lief not in ("__alle__", "") else "")
+        z, letzte = [], None
+        for t in rows:
+            if t["mname"] != letzte:
+                z += (["", t["mname"] + ":"] if z else [t["mname"] + ":"]); letzte = t["mname"]
+            z.append(f"– {t['name']}{', Nr. ' + t['nummer'] if t['nummer'] else ''}")
+    else:
+        abort(400)
+    text = "\n".join(z) + f"\n\nGeschickt von {absender}"
+    ergebnisse, ok_irgendwo = [], False
+    if aktiv("po") and (u["po_key"] or "").strip() and meta_get("po_token").strip():
+        ok, msg = pushover(text, "Maschinen – " + titel, an=[u["po_key"].strip()])
+        ok_irgendwo |= ok; ergebnisse.append("Pushover " + ("✓" if ok else "✗ " + msg))
+    if aktiv("mail") and "@" in (u["mail"] or "") and meta_get("mail_server").strip():
+        ok, msg = mail_senden("Maschinen – " + titel, text, an=[u["mail"].strip()], anhang=False)
+        ok_irgendwo |= ok; ergebnisse.append("Mail " + ("✓" if ok else "✗ " + msg))
+    if not ergebnisse:
+        return jsonify(ok=False, text=f"{u['name']} hat weder Pushover noch Mail eingetragen.")
+    return jsonify(ok=ok_irgendwo, text=f"An {u['name']} gesendet: " + ", ".join(ergebnisse) if ok_irgendwo
+                   else "Nicht gesendet: " + ", ".join(ergebnisse))
+
+SENDEN_JS = """<script>
+document.querySelectorAll('form.senden').forEach(function(f){
+  f.addEventListener('submit', function(e){
+    e.preventDefault();
+    var aus = f.querySelector('.ergebnis'), knopf = f.querySelector('button');
+    var lief = document.getElementById('b-lief'); if (lief && f.lieferant) f.lieferant.value = lief.value;
+    knopf.disabled = true; aus.textContent = 'Wird gesendet …'; aus.className = 'ergebnis muted';
+    fetch('/senden', {method: 'POST', body: new FormData(f), credentials: 'same-origin'})
+      .then(function(r){ return r.json(); })
+      .then(function(j){ aus.textContent = j.text; aus.className = 'ergebnis hint ' + (j.ok ? 'ok' : 'rot'); })
+      .catch(function(){ aus.textContent = 'Keine Verbindung.'; aus.className = 'ergebnis hint rot'; })
+      .finally(function(){ knopf.disabled = false; });
+  });
+});
+</script>"""
 
 
 @app.route("/arbeiten")
@@ -1939,10 +2031,10 @@ def meta_set(k, v):
     c.execute("INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)", (k, v))
     c.commit(); c.close()
 
-def pushover(text, titel="Maschinen"):
-    """Schickt eine Nachricht an Pushover. Gibt (ok, Meldung) zurück."""
+def pushover(text, titel="Maschinen", an=None):
+    """Schickt eine Nachricht an Pushover (an = Liste von Keys, sonst alle). Gibt (ok, Meldung) zurück."""
     import urllib.request, urllib.parse, json
-    user, token = ",".join(po_empfaenger()), meta_get("po_token").strip()
+    user, token = ",".join(po_empfaenger() if an is None else an), meta_get("po_token").strip()
     if not user or not token:
         return False, "Pushover ist noch nicht eingerichtet."
     daten = urllib.parse.urlencode({"token": token, "user": user, "title": titel, "message": text[:1000],
@@ -1958,17 +2050,25 @@ def pushover(text, titel="Maschinen"):
         except Exception:
             return False, f"Keine Verbindung zu Pushover ({e.__class__.__name__})."
 
-def po_empfaenger():
-    """Pushover-Keys: der in den Einstellungen + die eigenen Keys der Benutzer (ohne doppelte)."""
-    keys = [meta_get("po_user").strip()] + [r[0].strip() for r in sqlite3.connect(DB).execute(
-        "SELECT po_key FROM benutzer WHERE po_key IS NOT NULL AND trim(po_key)!=''")]
+EMPF_ARTEN = [("alles", "Alles: Fälliges und Übersichten"), ("faellig", "Nur wenn etwas fällig ist"),
+              ("direkt", "Nichts automatisch – nur was man ihm schickt")]
+
+def _benutzer_empf(spalte, art):
+    """Benutzer-Empfänger. art: None = alle, 'uebersicht' = nur 'alles', 'faellig' = 'alles' + 'faellig'."""
+    erlaubt = {None: ("alles", "faellig", "direkt"), "uebersicht": ("alles",), "faellig": ("alles", "faellig")}[art]
+    return [r[0].strip() for r in sqlite3.connect(DB).execute(
+        f"SELECT {spalte} FROM benutzer WHERE {spalte} IS NOT NULL AND trim({spalte})!='' AND COALESCE(empf,'alles') IN ({','.join('?' * len(erlaubt))})",
+        erlaubt)]
+
+def po_empfaenger(art=None):
+    """Pushover-Keys: der in den Einstellungen (bekommt alles) + Keys der Benutzer je nach ihrer Einstellung."""
+    keys = [meta_get("po_user").strip()] + _benutzer_empf("po_key", art)
     return list(dict.fromkeys(k for k in keys if k))[:50]
 
-def mail_empfaenger():
+def mail_empfaenger(art=None):
     import re
     liste = [a for a in re.split(r"[\s,;]+", meta_get("mail_an")) if "@" in a]
-    liste += [r[0].strip() for r in sqlite3.connect(DB).execute(
-        "SELECT mail FROM benutzer WHERE mail IS NOT NULL AND mail LIKE '%@%'")]
+    liste += [a for a in _benutzer_empf("mail", art) if "@" in a]
     return list(dict.fromkeys(a.lower() for a in liste))
 
 def pdf_aus_text(titel, text):
@@ -2162,12 +2262,12 @@ def pdf_bericht(untertitel):
     out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n".encode()
     return bytes(out)
 
-def mail_senden(betreff, text):
-    """Schickt eine Mail an alle eingetragenen Empfänger. Gibt (ok, Meldung) zurück."""
+def mail_senden(betreff, text, an=None, anhang=True):
+    """Schickt eine Mail (an = Liste, sonst alle Empfänger). Gibt (ok, Meldung) zurück."""
     import smtplib, ssl
     from email.message import EmailMessage
     server, user, pw = meta_get("mail_server").strip(), meta_get("mail_user").strip(), meta_get("mail_pw")
-    an = mail_empfaenger()
+    an = mail_empfaenger() if an is None else an
     if not server or not user or not pw:
         return False, "E-Mail ist noch nicht eingerichtet (Server, Benutzer, Passwort)."
     if not an:
@@ -2179,16 +2279,17 @@ def mail_senden(betreff, text):
     msg = EmailMessage()
     msg["Subject"], msg["From"], msg["To"] = betreff, meta_get("mail_von").strip() or user, ", ".join(an)
     url = meta_get("app_url")
-    msg.set_content(text + (f"\n\nApp öffnen: {url}" if url else "") + "\n\n– Maschinen-App" + (" · " + meta_get("betrieb").strip() if meta_get("betrieb").strip() else "") + "\n(Die Übersicht hängt auch als PDF an.)")
-    try:
+    msg.set_content(text + (f"\n\nApp öffnen: {url}" if url else "") + "\n\n– Maschinen-App" + (" · " + meta_get("betrieb").strip() if meta_get("betrieb").strip() else "") + ("\n(Die Übersicht hängt auch als PDF an.)" if anhang else ""))
+    if anhang:
         try:
-            pdf = pdf_bericht(betreff.split("– ", 1)[-1])
+            try:
+                pdf = pdf_bericht(betreff.split("– ", 1)[-1])
+            except Exception:
+                pdf = pdf_aus_text(betreff, text)      # einfache Variante als Rückfall
+            msg.add_attachment(pdf, maintype="application", subtype="pdf",
+                               filename=f"Maschinen-Uebersicht-{datetime.date.today():%Y-%m-%d}.pdf")
         except Exception:
-            pdf = pdf_aus_text(betreff, text)      # einfache Variante als Rückfall
-        msg.add_attachment(pdf, maintype="application", subtype="pdf",
-                           filename=f"Maschinen-Uebersicht-{datetime.date.today():%Y-%m-%d}.pdf")
-    except Exception:
-        pass                                    # Mail geht auch ohne PDF raus
+            pass                                    # Mail geht auch ohne PDF raus
     try:
         ctx = ssl.create_default_context()
         if port == 465:
@@ -2349,32 +2450,37 @@ def taeglich():
             gelaufen("po")
             neu = neu_keys("po_gesendet")
             ueber = ("woche" in po and montag) or ("monat" in po and heute.day == 1)
-            text = titel = None
-            if ueber and alles:
-                text = "\n".join(t for _, t in alles)
+            gesendet = False
+            u_an = po_empfaenger("uebersicht")
+            if ueber and alles and u_an:
                 titel = "Maschinen – " + ("Monatsübersicht" if heute.day == 1 and "monat" in po else "Wochenübersicht")
-            elif "neu" in po and neu:
-                text, titel = "\n".join(neu), "Maschinen – neu fällig"
-            if text:
-                ok, _ = pushover(text, titel)
-                if ok:
-                    meta_set("po_gesendet", "|".join(k for k, _ in alles))
+                gesendet |= pushover("\n".join(t for _, t in alles), titel, an=u_an)[0]
+            if "neu" in po and neu:
+                # wer heute schon die Übersicht bekommt, braucht „neu fällig“ nicht extra
+                f_an = [k for k in po_empfaenger("faellig") if not (ueber and alles and k in u_an)]
+                if f_an:
+                    gesendet |= pushover("\n".join(neu), "Maschinen – neu fällig", an=f_an)[0]
+            if gesendet:
+                meta_set("po_gesendet", "|".join(k for k, _ in alles))
         # E-Mail
         ma = rhythmus("mail")
         if ma and mail_empfaenger() and aktiv("mail") and dran("mail", stunde("mail")):
             gelaufen("mail")
             neu = neu_keys("mail_gesendet")
             ueber = ("woche" in ma and montag) or ("monat" in ma and heute.day == 1)
-            if ueber or ("neu" in ma and neu):
-                text, alles2 = bericht()
-                if ueber:
-                    titel = "Monatsübersicht" if heute.day == 1 and "monat" in ma else "Wochenübersicht"
-                else:
-                    titel = "Neu fällig"
-                    text = "NEU FÄLLIG\n" + "\n".join("  " + t for t in neu) + "\n\n" + text
-                ok, _ = mail_senden(f"Maschinen – {titel} {heute:%d.%m.%Y}", text)
-                if ok:
-                    meta_set("mail_gesendet", "|".join(k for k, _ in alles2))
+            gesendet = False
+            text, alles2 = bericht()
+            u_an = mail_empfaenger("uebersicht")
+            if ueber and u_an:
+                titel = "Monatsübersicht" if heute.day == 1 and "monat" in ma else "Wochenübersicht"
+                gesendet |= mail_senden(f"Maschinen – {titel} {heute:%d.%m.%Y}", text, an=u_an)[0]
+            if "neu" in ma and neu:
+                f_an = [a for a in mail_empfaenger("faellig") if not (ueber and a in u_an)]
+                if f_an:
+                    gesendet |= mail_senden(f"Maschinen – Neu fällig {heute:%d.%m.%Y}",
+                                            "NEU FÄLLIG\n" + "\n".join("  " + t for t in neu) + "\n\n" + text, an=f_an)[0]
+            if gesendet:
+                meta_set("mail_gesendet", "|".join(k for k, _ in alles2))
 
 def aktiv(was):
     """Ein/Aus-Schalter in den Einstellungen. Ohne Einstellung: an, wenn schon etwas eingetragen ist."""
@@ -2459,6 +2565,7 @@ def einstellungen():
                 meta_set(k, (f.get(k) or "").strip())
             if "mail_konto" in f or "mail_user" in f:
                 meta_set("mail_user", (f.get("mail_konto") or f.get("mail_user") or "").strip())
+            meta_set("selbst_eintragen", "1" if f.get("selbst_eintragen") else "0")
             for was in ("po", "mail", "usb", "stand"):
                 meta_set(was + "_aktiv", "1" if f.get(was + "_aktiv") else "0")
             if f.get("stand_rhythmus") in dict(STAND_RHYTHMEN):
@@ -2566,6 +2673,11 @@ def einstellungen():
       {{ hinweis('mailtest') }}
     </div>
 
+    <h2 style="margin-top:14px;padding-top:14px;border-top:1px solid var(--line)">Benutzer und Benachrichtigungen</h2>
+    <label class="row" style="font-size:15px;min-height:40px;gap:10px"><input type="checkbox" name="selbst_eintragen" value="1" {% if v.selbst_eintragen %}checked{% endif %} style="width:22px;height:22px">
+      Benutzer dürfen ihren Pushover-Key und ihre E-Mail unter „Mein Konto“ selbst eintragen</label>
+    <div class="muted">Ohne Haken trägst du das als Admin unter „Benutzer“ ein. Dort legst du auch fest, was jeder automatisch bekommt: alles, nur Fälliges oder nur, was man ihm direkt schickt.</div>
+
     {{ schalter('stand', 'Erinnerung: Stunden-/km-Stand', v.stand_aktiv) }}
     <div class="teil" id="teil-stand" {% if not v.stand_aktiv %}hidden{% endif %}>
       <div class="muted">Oben auf der Startseite erscheint ein Hinweis, bei welchen Maschinen der Stand noch eingetragen werden muss – erst blau, nach Ablauf rot.</div>
@@ -2607,7 +2719,7 @@ def einstellungen():
                      mail_pw_da=bool(meta_get("mail_pw")), po_wann=rhythmus("po"), mail_wann=rhythmus("mail"),
                      po_aktiv=aktiv("po"), mail_aktiv=aktiv("mail"), usb_aktiv=aktiv("usb"),
                      po_stunde=stunde("po"), mail_stunde=stunde("mail"), stand_aktiv=aktiv("stand"),
-                     stand_rhythmus=meta_get("stand_rhythmus") or "jahr", stand_vorlauf=meta_get("stand_vorlauf") or "7"),
+                     stand_rhythmus=meta_get("stand_rhythmus") or "jahr", stand_vorlauf=meta_get("stand_vorlauf") or "7", selbst_eintragen=meta_get("selbst_eintragen", "1") != "0"),
                 stand_rhythmen=STAND_RHYTHMEN)
 
 
