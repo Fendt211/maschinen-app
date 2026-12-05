@@ -6,7 +6,7 @@ import sqlite3, datetime, os, secrets, time
 from flask import Flask, request, redirect, render_template_string, g, abort, session, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
-VERSION = "2026.12.05-2"
+VERSION = "2026.12.05-3 (Nr. 1)"   # Datum-Tagesnummer, dahinter fortlaufende Nummer aller Änderungen
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -853,6 +853,7 @@ def index():
 
     return page("""
 <header>
+  {% if update_da %}<a href="/einstellungen#updates" title="Version {{update_da}}" style="align-self:flex-start;display:inline-block;background:#F5C518;color:#3A2E00;font-size:13px;font-weight:600;border-radius:999px;padding:3px 12px;text-decoration:none;margin-bottom:2px">⬆︎ Update verfügbar</a>{% endif %}
   <div class="row between" style="align-items:center"><div>{% if betrieb %}<div style="font-size:15px;font-weight:600;opacity:.8;margin-bottom:-6px">{{ betrieb }}</div>{% endif %}<h1 style="margin:0;line-height:52px">Maschinen</h1></div><a href="/neu" aria-label="Neue Maschine" style="display:flex;align-items:center;justify-content:center;width:52px;height:52px;flex:none"><img src="/bild/neu.png" alt="" style="width:52px;height:52px;display:block"></a></div>
   <form method="get" style="margin-top:14px;position:relative" autocomplete="off"><input name="q" id="suche" value="{{q}}" placeholder="Maschine, Arbeit oder Teil suchen" autocomplete="off" autocorrect="off" spellcheck="false">
     <div id="vorschlag" hidden style="position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:20;background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:0 8px 24px rgba(0,0,0,.25);overflow:hidden;max-height:60vh;overflow-y:auto"></div></form>
@@ -954,7 +955,9 @@ def index():
     <a href="/einstellungen" style="color:var(--muted);font-size:14px;padding:8px">Einstellungen</a>{% endif %}
     <a href="/logout" style="color:var(--muted);font-size:14px;padding:8px">Abmelden</a></div>
 </main>""", rows=rows, gruppen=gruppen, q=q, betrieb=meta_get("betrieb").strip(), treffer_arb=treffer_arb, treffer_teil=treffer_teil, offen_gesamt=offen_gesamt, kennung=kennung,
-                w=w, faellig=faellig, tuev_liste=tuev_liste, arbeiten_offen=arbeiten_offen, untertitel=untertitel, januar_offen=januar_offen, jahr_vorher=jahr_vorher, erinnerung=erinnerung, std=std)
+                w=w, faellig=faellig, tuev_liste=tuev_liste, arbeiten_offen=arbeiten_offen, untertitel=untertitel, januar_offen=januar_offen, jahr_vorher=jahr_vorher, erinnerung=erinnerung, std=std,
+                update_da=(version_de(meta_get("update_neu")) if g.user["admin"] and meta_get("update_neu")
+                           and version_zahl(meta_get("update_neu")) > version_zahl(VERSION) else ""))
 
 
 # ---------- Neue Maschine / Bearbeiten ----------
@@ -2454,6 +2457,23 @@ def taeglich():
         montag = heute.weekday() == 0
         alles = faellig_liste()
         neu_keys = lambda key: [t for k, t in alles if k not in set(filter(None, meta_get(key).split("|")))]
+        # Update-Suche (einmal am Tag, nur Hinweis – nichts wird automatisch eingespielt)
+        if meta_get("auto_update", "1") != "0" and dran("updatecheck", 6):
+            gelaufen("updatecheck")
+            try:
+                _, neu_v = update_holen()
+                if version_zahl(neu_v) > version_zahl(VERSION):
+                    meta_set("update_neu", neu_v)
+                    if meta_get("update_gemeldet") != neu_v:          # jede neue Version nur einmal melden
+                        meta_set("update_gemeldet", neu_v)
+                        txt = f"Neue Version {version_de(neu_v)} ist verfügbar (installiert: {version_de(VERSION)}). In den Einstellungen auf „Jetzt aktualisieren“ tippen."
+                        if aktiv("po") and meta_get("po_user").strip():
+                            pushover(txt, "Maschinen – Update", an=[meta_get("po_user").strip()])
+                        mail_an = [a for a in mail_empfaenger("uebersicht") if a in meta_get("mail_an").lower()]
+                        if aktiv("mail") and mail_an:
+                            mail_senden("Maschinen – Update verfügbar", txt, an=mail_an, anhang=False)
+            except Exception:
+                pass                                    # kein Internet o. Ä. – morgen wieder
         # Pushover
         po = rhythmus("po")
         if po_empfaenger() and po and aktiv("po") and dran("po", stunde("po")):
@@ -2576,6 +2596,7 @@ def einstellungen():
             if "mail_konto" in f or "mail_user" in f:
                 meta_set("mail_user", (f.get("mail_konto") or f.get("mail_user") or "").strip())
             meta_set("selbst_eintragen", "1" if f.get("selbst_eintragen") else "0")
+            meta_set("auto_update", "1" if f.get("auto_update") else "0")
             for was in ("po", "mail", "usb", "stand"):
                 meta_set(was + "_aktiv", "1" if f.get(was + "_aktiv") else "0")
             if f.get("stand_rhythmus") in dict(STAND_RHYTHMEN):
@@ -2688,6 +2709,10 @@ def einstellungen():
       Benutzer dürfen ihren Pushover-Key und ihre E-Mail unter „Mein Konto“ selbst eintragen</label>
     <div class="muted">Ohne Haken trägst du das als Admin unter „Benutzer“ ein. Dort legst du auch fest, was jeder automatisch bekommt: alles, nur Fälliges oder nur, was man ihm direkt schickt.</div>
 
+    <label class="row" style="font-size:15px;min-height:40px;gap:10px"><input type="checkbox" name="auto_update" value="1" {% if v.auto_update %}checked{% endif %} style="width:22px;height:22px">
+      Jeden Tag selbst nach Updates suchen und Bescheid geben</label>
+    <div class="muted">Eingespielt wird nichts von allein – du bekommst nur einen Hinweis auf der Startseite (und per Pushover/Mail an die Adressen hier in den Einstellungen).</div>
+
     {{ schalter('stand', 'Erinnerung: Stunden-/km-Stand', v.stand_aktiv) }}
     <div class="teil" id="teil-stand" {% if not v.stand_aktiv %}hidden{% endif %}>
       <div class="muted">Oben auf der Startseite erscheint ein Hinweis, bei welchen Maschinen der Stand noch eingetragen werden muss – erst blau, nach Ablauf rot.</div>
@@ -2708,9 +2733,9 @@ def einstellungen():
     <button class="btn" style="margin-top:6px">Speichern</button>
     {{ hinweis('speichern') }}
   </form>
-  <form class="box" method="post" style="display:flex;flex-direction:column;gap:10px"><input type="hidden" name="art" value="update_suchen">
+  <form class="box" id="updates" method="post" style="display:flex;flex-direction:column;gap:10px"><input type="hidden" name="art" value="update_suchen">
     <h2>Updates</h2>
-    <div class="muted">Installiert: Version {{ version_de(version) }}</div>
+    <div class="muted">Installiert: Version {{ version_de(version) }}{% if v.auto_update %} · sucht jeden Tag selbst nach Updates{% endif %}</div>
     <button class="btn dark">Nach Update suchen</button>
     {{ hinweis('update_suchen') }}
     {% if v.update_neu and version_zahl(v.update_neu) > version_zahl(version) %}<button class="btn" form="f-update" onclick="return confirm('Version {{ version_de(v.update_neu) }} jetzt einspielen? Deine Daten bleiben erhalten.')">Jetzt aktualisieren auf {{ version_de(v.update_neu) }}</button>{% endif %}
@@ -2729,7 +2754,8 @@ def einstellungen():
                      mail_pw_da=bool(meta_get("mail_pw")), po_wann=rhythmus("po"), mail_wann=rhythmus("mail"),
                      po_aktiv=aktiv("po"), mail_aktiv=aktiv("mail"), usb_aktiv=aktiv("usb"),
                      po_stunde=stunde("po"), mail_stunde=stunde("mail"), stand_aktiv=aktiv("stand"),
-                     stand_rhythmus=meta_get("stand_rhythmus") or "jahr", stand_vorlauf=meta_get("stand_vorlauf") or "7", selbst_eintragen=meta_get("selbst_eintragen", "1") != "0"),
+                     stand_rhythmus=meta_get("stand_rhythmus") or "jahr", stand_vorlauf=meta_get("stand_vorlauf") or "7", selbst_eintragen=meta_get("selbst_eintragen", "1") != "0",
+                     auto_update=meta_get("auto_update", "1") != "0"),
                 stand_rhythmen=STAND_RHYTHMEN)
 
 
