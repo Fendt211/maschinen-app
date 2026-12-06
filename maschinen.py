@@ -6,7 +6,7 @@ import sqlite3, datetime, os, secrets, time
 from flask import Flask, request, redirect, render_template_string, g, abort, session, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
-VERSION = "2026.12.06-26"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
+VERSION = "2026.12.06-29"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -1397,6 +1397,8 @@ def maschine(mid):
             db().commit()
             return redirect("/")
         db().commit()
+        if f.get("zurueck") == "arbeiten":
+            return redirect("/arbeiten")
         return redirect(f"/m/{mid}")
 
     offen = db().execute("SELECT * FROM reparatur WHERE maschine_id=? AND erledigt=0 ORDER BY id", (mid,)).fetchall()
@@ -2022,8 +2024,15 @@ def arbeiten():
                (SELECT COUNT(*) FROM teil t WHERE t.rep_id=r.id AND t.status!='erhalten') AS t_fehlt
         FROM reparatur r JOIN maschine m ON m.id=r.maschine_id
         WHERE r.erledigt=0 ORDER BY m.name, r.id""").fetchall()
-    gruppen = []
+    punkte, teile_je = {}, {}
+    for pk in db().execute("SELECT p.* FROM punkt p JOIN reparatur r ON r.id=p.rep_id WHERE r.erledigt=0 ORDER BY p.id"):
+        punkte.setdefault(pk["rep_id"], []).append(pk)
+    for t in db().execute("SELECT t.* FROM teil t JOIN reparatur r ON r.id=t.rep_id WHERE r.erledigt=0 ORDER BY t.name"):
+        teile_je.setdefault(t["rep_id"], []).append(t)
+    gruppen, staende = [], {}
     for r in rows:
+        if r["mid"] not in staende:
+            staende[r["mid"]] = wartung(r["mid"])["aktuell"] if r["kategorie"] in MIT_ZAEHLER else None
         if not gruppen or gruppen[-1][0]["mid"] != r["mid"]:
             gruppen.append((r, []))
         gruppen[-1][1].append(r)
@@ -2034,15 +2043,110 @@ def arbeiten():
   <div class="list">
     <div class="label">{{ m.mname }}{% if m.kennzeichen and m.kategorie != 'anbau' %} · {{ m.kennzeichen }}{% endif %} ({{ liste|length }})</div>
     {% for r in liste %}
-    <a class="card" href="/m/{{ r.mid }}"><div class="grow">
+    <div class="wisch">
+    <a class="card" href="/m/{{ r.mid }}" style="transition:transform .2s;touch-action:pan-y"><div class="grow">
       <div class="t" style="font-size:15px">{{ r.beschreibung }}</div>
       <div class="s">{% if r.datum %}seit {{ r.datum|datum }}{% endif %}{% if r.von %} · {{ r.von }}{% endif %}{% if r.p_alle %} · {{ r.p_fertig }}/{{ r.p_alle }} erledigt{% endif %}</div>
       {% if r.t_fehlt %}<span class="badge benötigt" style="display:inline-block;margin-top:4px;font-size:12px;padding:2px 8px">wartet auf {{ r.t_fehlt }} {{ 'Teil' if r.t_fehlt == 1 else 'Teile' }}</span>{% endif %}
     </div><span style="font-size:22px;color:#9AA096">›</span></a>
+    <form method="post" action="/m/{{ r.mid }}" class="box abhaken" hidden style="margin-top:6px;display:flex;flex-direction:column;gap:8px;border:1px solid #1F7A4D">
+      <input type="hidden" name="art" value="erledigt"><input type="hidden" name="rid" value="{{ r.id }}"><input type="hidden" name="zurueck" value="arbeiten">
+      {% set st %}{{r.mname}}{% if r.kennzeichen %} ({{r.kennzeichen}}){% endif %} – Arbeit:
+{{r.beschreibung}}{% for p_ in punkte.get(r.id, []) %}
+{{ '✓' if p_.erledigt else '☐' }} {{p_.text}}{% endfor %}{% if teile_je.get(r.id) %}
+
+Teile:{% for t in teile_je.get(r.id) %}
+– {{t.name}}{% if t.nummer %}, Nr. {{t.nummer}}{% endif %} ({{t.status}}){% endfor %}{% endif %}{% endset %}
+      <b style="font-size:15px">„{{ r.beschreibung }}“ erledigt?</b>
+      <div class="row">{% if r.kategorie in mit_zaehler %}<label class="f grow">{{ 'Kilometer' if r.kategorie == 'fzg' else 'Stunden' }}<input name="stand" inputmode="decimal" value="{{ staende[r.mid]|round|int if staende[r.mid] is not none else '' }}"></label>{% endif %}
+        <label class="f grow">Datum<input type="date" name="datum" value="{{ heute }}"></label></div>
+      <div class="row" style="gap:8px"><button type="button" class="btn zu" style="background:var(--card);color:var(--fg);border:1px solid var(--eingabe)">Abbrechen</button>
+        <button class="btn grow" style="background:#1F7A4D">✓ Erledigt</button></div>
+      <div class="aktionen2" style="display:flex;gap:6px;border-top:1px solid var(--line);padding-top:10px"><input type="file" accept="image/*" class="fotoinput2" data-rid="{{r.id}}" data-mid="{{r.mid}}" style="display:none"><button type="button" class="ak-foto" style="flex:1;display:flex;align-items:center;justify-content:center;gap:6px;height:40px;font-size:14px;background:var(--card);border:1px solid var(--eingabe);border-radius:10px;padding:0 6px;cursor:pointer;color:var(--fg)">📷 Foto</button>{% if ziele %}<button type="button" class="ak-intern" style="flex:1;display:flex;align-items:center;justify-content:center;gap:6px;height:40px;font-size:14px;background:var(--card);border:1px solid var(--eingabe);border-radius:10px;padding:0 6px;cursor:pointer;color:var(--fg)">✉️ Senden</button>{% endif %}<button type="button" class="ak-teilen" data-text="{{ st }}" style="flex:1;display:flex;align-items:center;justify-content:center;gap:6px;height:40px;font-size:14px;background:var(--card);border:1px solid var(--eingabe);border-radius:10px;padding:0 6px;cursor:pointer;color:var(--fg)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M8 7l4-4 4 4"/><path d="M5 11v8a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-8"/></svg> Teilen</button></div>
+      <div class="fotohinweis muted" hidden>Foto wird hochgeladen …</div>
+    </form>
+    {% if ziele %}<form class="senden" style="display:none;flex-direction:column;gap:6px;margin-top:6px"><input type="hidden" name="was" value="arbeit"><input type="hidden" name="rid" value="{{r.id}}">
+      <div class="row" style="gap:8px"><select name="uid" class="grow" style="min-width:0"><option value="">📤 Senden an …</option>{% for z in ziele %}<option value="{{z.id}}">{{z.name}} ({{z.wege}})</option>{% endfor %}</select>
+      <button class="btn dark" style="flex:none">Senden</button></div><div class="ergebnis"></div></form>{% endif %}
+    {% if darf_loeschen %}<form method="post" action="/m/{{ r.mid }}" class="box loeschen" hidden style="margin-top:6px;display:flex;flex-direction:row;align-items:center;gap:10px;border:1px solid var(--rot-rand);background:var(--rot-bg)"
+        onsubmit="return confirm('Arbeit „{{ r.beschreibung|replace("'", "") }}“ wirklich löschen?')">
+      <input type="hidden" name="art" value="rep_del"><input type="hidden" name="rid" value="{{ r.id }}"><input type="hidden" name="zurueck" value="arbeiten">
+      <span class="grow" style="font-size:15px;color:var(--rot)">Arbeit löschen?</span>
+      <button type="button" class="btn zu" style="background:var(--card);color:var(--fg);border:1px solid var(--eingabe)">Abbrechen</button>
+      <button class="btn" aria-label="Löschen" title="Löschen" style="background:#C0392B;width:52px;padding:0;display:flex;align-items:center;justify-content:center">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/><path d="M10 11v6"/><path d="M14 11v6"/></svg></button>
+    </form>{% endif %}
+    </div>
     {% endfor %}
   </div>
   {% else %}<p>Keine offenen Arbeiten. 👍</p>{% endfor %}
-</main>""", rows=rows, gruppen=gruppen)
+  {% if rows %}<div class="muted">Tipp: Arbeit nach links wischen = abhaken{% if darf_loeschen %}, nach rechts wischen = löschen{% endif %}.</div>{% endif %}
+</main>
+<style>.abhaken[hidden],.loeschen[hidden]{display:none!important}</style>
+{{ SENDEN_JS|safe }}
+<script>
+function verkleinern(datei, fertig){
+  var img = new Image(), url = URL.createObjectURL(datei);
+  img.onload = function(){
+    var max = 1600, w = img.naturalWidth, h = img.naturalHeight, f = Math.min(1, max / Math.max(w, h));
+    var c = document.createElement('canvas'); c.width = Math.round(w * f); c.height = Math.round(h * f);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+    c.toBlob(function(b){ fertig(b || datei); }, 'image/jpeg', 0.82);
+  };
+  img.onerror = function(){ URL.revokeObjectURL(url); fertig(datei); };
+  img.src = url;
+}
+document.querySelectorAll('.wisch').forEach(function(w){
+  var karte = w.querySelector('.card'), form = w.querySelector('.abhaken'), del = w.querySelector('.loeschen'), x0 = null, y0 = 0, dx = 0, quer = null;
+  var sendf = w.querySelector('form.senden');
+  function auf(){ form.hidden = false; if (del) del.hidden = true; karte.style.transform = ''; }
+  function zu(){ form.hidden = true; if (del) del.hidden = true; if (sendf) sendf.style.display = 'none'; karte.style.transform = ''; }
+  function loeschAuf(){ form.hidden = true; del.hidden = false; karte.style.transform = ''; }
+  karte.addEventListener('touchstart', function(e){ var t = e.touches[0]; if (t.clientX < 40) { x0 = null; return; }   // linker Rand = zurück
+    x0 = t.clientX; y0 = t.clientY; dx = 0; quer = null; karte.style.transition = 'none'; }, {passive: true});
+  karte.addEventListener('touchmove', function(e){
+    if (x0 === null) return;
+    var t = e.touches[0]; dx = t.clientX - x0;
+    if (quer === null && (Math.abs(dx) > 8 || Math.abs(t.clientY - y0) > 8)) quer = Math.abs(dx) > Math.abs(t.clientY - y0);
+    if (quer) karte.style.transform = 'translateX(' + Math.max(Math.min(dx, 120), -120) + 'px)';
+  }, {passive: true});
+  karte.addEventListener('touchend', function(){
+    karte.style.transition = 'transform .2s';
+    var offen = !form.hidden || (del && !del.hidden);
+    if (quer && dx < -60) { if (offen) zu(); else auf(); karte.dataset.gewischt = '1'; }
+    else if (quer && dx > 60) { if (offen) zu(); else if (del) loeschAuf(); karte.dataset.gewischt = '1'; }
+    else karte.style.transform = '';
+    x0 = null;
+  });
+  karte.addEventListener('click', function(e){ if (karte.dataset.gewischt) { e.preventDefault(); delete karte.dataset.gewischt; } });
+  form.querySelector('.zu').addEventListener('click', zu);
+  if (del) del.querySelector('.zu').addEventListener('click', zu);
+  w.querySelectorAll('.aktionen2 button').forEach(function(k){
+    k.addEventListener('click', function(){
+      if (k.classList.contains('ak-foto')) w.querySelector('.fotoinput2').click();
+      else if (k.classList.contains('ak-intern')) sendf.style.display = sendf.style.display === 'none' ? 'flex' : 'none';
+      else {
+        var t = k.dataset.text;
+        if (navigator.share) navigator.share({text: t}).catch(function(){});
+        else if (navigator.clipboard) navigator.clipboard.writeText(t).then(function(){ alert('Text kopiert – jetzt in WhatsApp oder Mail einfügen.'); });
+        else prompt('Text kopieren:', t);
+      }
+    });
+  });
+  var inp = w.querySelector('.fotoinput2');
+  inp.onchange = function(){
+    var datei = inp.files && inp.files[0]; if (!datei) return;
+    var h = w.querySelector('.fotohinweis'); h.hidden = false; h.textContent = 'Foto wird hochgeladen …';
+    verkleinern(datei, function(blob){
+      var fd = new FormData(); fd.append('rid', inp.dataset.rid); fd.append('foto', blob, 'foto.jpg');
+      fetch('/m/' + inp.dataset.mid + '/foto', {method: 'POST', body: fd, credentials: 'same-origin'})
+        .then(function(r){ return r.json().catch(function(){ return {ok: false}; }); })
+        .then(function(j){ h.textContent = j.ok ? '📷 Foto gespeichert.' : (j.fehler || 'Hochladen fehlgeschlagen.'); inp.value = ''; })
+        .catch(function(){ h.textContent = 'Keine Verbindung – Foto nicht gespeichert.'; });
+    });
+  };
+});
+</script>""", rows=rows, gruppen=gruppen, staende=staende, mit_zaehler=MIT_ZAEHLER, punkte=punkte, teile_je=teile_je, ziele=senden_ziele(), heute=datetime.date.today().isoformat())
 
 
 def schluessel():
