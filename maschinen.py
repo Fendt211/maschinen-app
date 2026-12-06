@@ -6,7 +6,7 @@ import sqlite3, datetime, os, secrets, time
 from flask import Flask, request, redirect, render_template_string, g, abort, session, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
-VERSION = "2026.12.06-24"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
+VERSION = "2026.12.06-25"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -1547,10 +1547,16 @@ def maschine(mid):
     <h2>Offene Arbeiten</h2>
     {% for a in offen %}
     <div class="card" style="flex-direction:column;align-items:stretch">
+  {% set st %}{{m.name}}{% if m.kennzeichen %} ({{m.kennzeichen}}){% endif %} – Arbeit:
+{{a.beschreibung}}{% for p_ in punkte.get(a.id, []) %}
+{{ '✓' if p_.erledigt else '☐' }} {{p_.text}}{% endfor %}{% if teile_je.get(a.id) %}
+
+Teile:{% for t in teile_je.get(a.id) %}
+– {{t.name}}{% if t.nummer %}, Nr. {{t.nummer}}{% endif %} ({{t.status}}){% endfor %}{% endif %}{% endset %}
       <details class="tick"><summary class="row">
         {% set tl = teile_je.get(a.id, []) %}{% set fehlt = tl|rejectattr('status','equalto','erhalten')|list|length %}
         <span class="check" aria-label="Erledigt"></span><span class="grow" style="font-size:15px">{{a.beschreibung}}{% if a.von %}<span class="s" style="display:block">eingetragen von {{a.von}}</span>{% endif %}
-          {% if tl %}<span class="badge {{ 'benötigt' if fehlt else 'erhalten' }}" style="display:inline-block;margin-top:4px;font-size:12px;padding:2px 8px">{{ 'wartet auf Teile (' ~ fehlt ~ ' von ' ~ tl|length ~ ')' if fehlt else 'alle Teile da' }}</span>{% endif %}</span></summary>
+          {% if tl %}<span class="badge {{ 'benötigt' if fehlt else 'erhalten' }}" style="display:inline-block;margin-top:4px;font-size:12px;padding:2px 8px">{{ 'wartet auf Teile (' ~ fehlt ~ ' von ' ~ tl|length ~ ')' if fehlt else 'alle Teile da' }}</span>{% endif %}</span><span class="aktionen" style="display:flex;align-items:center;gap:2px;flex:none;align-self:flex-start"><input type="file" accept="image/*" class="fotoinput" data-rid="{{a.id}}" style="display:none"><button type="button" class="ak-foto" title="Foto hinzufügen" aria-label="Foto hinzufügen" style="display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;font-size:19px;line-height:1;background:none;border:0;padding:0;cursor:pointer;color:var(--muted)">📷</button>{% if ziele %}<button type="button" class="ak-intern" title="An einen Benutzer der App senden" aria-label="An Benutzer senden" style="display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;font-size:19px;line-height:1;background:none;border:0;padding:0;cursor:pointer;color:var(--muted)">✉️</button>{% endif %}<button type="button" class="ak-teilen" data-text="{{ st }}" title="Extern teilen (WhatsApp, Mail …)" aria-label="Arbeit extern teilen" style="display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;font-size:19px;line-height:1;background:none;border:0;padding:0;cursor:pointer;color:var(--muted)"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M8 7l4-4 4 4"/><path d="M5 11v8a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-8"/></svg></button></span></summary>
         <form method="post" class="list" style="margin-top:10px"><input type="hidden" name="art" value="erledigt"><input type="hidden" name="rid" value="{{a.id}}">
           <div class="row"><label class="f grow">{{SL}}<input name="stand" inputmode="decimal" value="{{ w.aktuell|round|int if w.aktuell is not none else '' }}"></label>
           <label class="f grow">Datum<input type="date" name="datum" value="{{heute}}"></label></div>
@@ -1558,16 +1564,7 @@ def maschine(mid):
         </form>
         <form method="post" class="row" style="margin-top:8px"><input type="hidden" name="art" value="teil"><input type="hidden" name="rep_id" value="{{a.id}}">
           <input name="name" required placeholder="Teil für diese Arbeit hinzufügen"><button class="btn" style="background:var(--card);color:var(--accent);border:1px solid var(--eingabe)" aria-label="Teil hinzufügen">+</button></form>
-        <label style="display:inline-flex;align-items:center;gap:4px;font-size:13px;color:var(--muted);cursor:pointer;margin-top:6px"title="Foto hinzufügen" aria-label="Foto hinzufügen"><span style="font-size:18px;line-height:1">📷</span><input type="file" accept="image/*" class="fotoinput" data-rid="{{a.id}}" style="display:none"></label>
-        {% set st %}{{m.name}}{% if m.kennzeichen %} ({{m.kennzeichen}}){% endif %} – Arbeit:
-{{a.beschreibung}}{% for p_ in punkte.get(a.id, []) %}
-{{ '✓' if p_.erledigt else '☐' }} {{p_.text}}{% endfor %}{% if teile_je.get(a.id) %}
-
-Teile:{% for t in teile_je.get(a.id) %}
-– {{t.name}}{% if t.nummer %}, Nr. {{t.nummer}}{% endif %} ({{t.status}}){% endfor %}{% endif %}{% endset %}
-        <button type="button" class="arbteilen" data-text="{{ st }}" title="Extern teilen (WhatsApp, Mail …)" aria-label="Arbeit extern teilen" style="display:inline-flex;align-items:center;line-height:1;background:none;border:0;padding:0;margin:6px 0 0 14px;cursor:pointer;color:var(--muted)"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M8 7l4-4 4 4"/><path d="M5 11v8a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-8"/></svg></button>
-        {% if ziele %}<button type="button" class="arbintern" title="An einen Benutzer der App senden" aria-label="An Benutzer senden" style="display:inline-flex;align-items:center;font-size:18px;line-height:1;background:none;border:0;padding:0;margin:6px 0 0 14px;cursor:pointer">✉️</button>
-        <form class="senden" style="display:none;flex-direction:column;gap:6px;margin-top:8px"><input type="hidden" name="was" value="arbeit"><input type="hidden" name="rid" value="{{a.id}}">
+        {% if ziele %}<form class="senden" style="display:none;flex-direction:column;gap:6px;margin-top:8px"><input type="hidden" name="was" value="arbeit"><input type="hidden" name="rid" value="{{a.id}}">
           <div class="row" style="gap:8px"><select name="uid" class="grow" style="min-width:0"><option value="">📤 Senden an …</option>{% for z in ziele %}<option value="{{z.id}}">{{z.name}} ({{z.wege}})</option>{% endfor %}</select>
           <button class="btn dark" style="flex:none">Senden</button></div><div class="ergebnis"></div></form>{% endif %}
         {% if darf_loeschen %}<form method="post" onsubmit="return confirm('Arbeit löschen?')"><input type="hidden" name="art" value="rep_del"><input type="hidden" name="rid" value="{{a.id}}"><button class="del">Arbeit löschen</button></form>{% endif %}
@@ -1691,18 +1688,21 @@ Teile:{% for t in teile_je.get(a.id) %}
     <input type="hidden" name="art" value="del"><button class="del">Maschine löschen</button></form>{% endif %}
 </main>{{ SENDEN_JS|safe }}
 <script>
-document.querySelectorAll('.arbintern').forEach(function(k){
-  k.addEventListener('click', function(){
-    var f = k.nextElementSibling;
-    f.style.display = f.style.display === 'none' ? 'flex' : 'none';
-  });
-});
-document.querySelectorAll('.arbteilen').forEach(function(k){
-  k.addEventListener('click', function(){
-    var t = k.dataset.text;
-    if (navigator.share) { navigator.share({text: t}).catch(function(){}); }
-    else if (navigator.clipboard) { navigator.clipboard.writeText(t).then(function(){ alert('Text kopiert – jetzt in WhatsApp oder Mail einfügen.'); }); }
-    else { prompt('Text kopieren:', t); }
+document.querySelectorAll('.aktionen button').forEach(function(k){
+  k.addEventListener('click', function(e){
+    e.preventDefault(); e.stopPropagation();          // Arbeit dabei nicht auf-/zuklappen
+    var det = k.closest('details');
+    if (k.classList.contains('ak-foto')) { k.parentNode.querySelector('.fotoinput').click(); }
+    else if (k.classList.contains('ak-intern')) {
+      var f = det.querySelector('form.senden'), zeigen = !det.open || f.style.display === 'none';
+      det.open = true; f.style.display = zeigen ? 'flex' : 'none';
+      if (zeigen) f.scrollIntoView({block: 'nearest', behavior: 'smooth'});
+    } else {
+      var t = k.dataset.text;
+      if (navigator.share) { navigator.share({text: t}).catch(function(){}); }
+      else if (navigator.clipboard) { navigator.clipboard.writeText(t).then(function(){ alert('Text kopiert – jetzt in WhatsApp oder Mail einfügen.'); }); }
+      else { prompt('Text kopieren:', t); }
+    }
   });
 });
 </script>
