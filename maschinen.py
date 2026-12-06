@@ -6,7 +6,7 @@ import sqlite3, datetime, os, secrets, time
 from flask import Flask, request, redirect, render_template_string, g, abort, session, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
-VERSION = "2026.12.06-29"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
+VERSION = "2026.12.06-30"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -2043,46 +2043,51 @@ def arbeiten():
   <div class="list">
     <div class="label">{{ m.mname }}{% if m.kennzeichen and m.kategorie != 'anbau' %} · {{ m.kennzeichen }}{% endif %} ({{ liste|length }})</div>
     {% for r in liste %}
-    <div class="wisch">
-    <a class="card" href="/m/{{ r.mid }}" style="transition:transform .2s;touch-action:pan-y"><div class="grow">
-      <div class="t" style="font-size:15px">{{ r.beschreibung }}</div>
-      <div class="s">{% if r.datum %}seit {{ r.datum|datum }}{% endif %}{% if r.von %} · {{ r.von }}{% endif %}{% if r.p_alle %} · {{ r.p_fertig }}/{{ r.p_alle }} erledigt{% endif %}</div>
-      {% if r.t_fehlt %}<span class="badge benötigt" style="display:inline-block;margin-top:4px;font-size:12px;padding:2px 8px">wartet auf {{ r.t_fehlt }} {{ 'Teil' if r.t_fehlt == 1 else 'Teile' }}</span>{% endif %}
-    </div><span style="font-size:22px;color:#9AA096">›</span></a>
-    <form method="post" action="/m/{{ r.mid }}" class="box abhaken" hidden style="margin-top:6px;display:flex;flex-direction:column;gap:8px;border:1px solid #1F7A4D">
-      <input type="hidden" name="art" value="erledigt"><input type="hidden" name="rid" value="{{ r.id }}"><input type="hidden" name="zurueck" value="arbeiten">
-      {% set st %}{{r.mname}}{% if r.kennzeichen %} ({{r.kennzeichen}}){% endif %} – Arbeit:
+    <div class="wisch" data-loeschen="{{ 1 if darf_loeschen else 0 }}">
+    {% set st %}{{r.mname}}{% if r.kennzeichen %} ({{r.kennzeichen}}){% endif %} – Arbeit:
 {{r.beschreibung}}{% for p_ in punkte.get(r.id, []) %}
 {{ '✓' if p_.erledigt else '☐' }} {{p_.text}}{% endfor %}{% if teile_je.get(r.id) %}
 
 Teile:{% for t in teile_je.get(r.id) %}
 – {{t.name}}{% if t.nummer %}, Nr. {{t.nummer}}{% endif %} ({{t.status}}){% endfor %}{% endif %}{% endset %}
+    <div class="wbahn" style="position:relative;border-radius:14px;overflow:hidden">
+      <div class="whinten" style="visibility:hidden;position:absolute;inset:0;display:flex;justify-content:space-between;align-items:stretch">
+        <div style="display:flex">{% if darf_loeschen %}<button type="button" class="w-del" aria-label="Löschen" style="width:76px;border:0;background:#C0392B;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:12px;cursor:pointer"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>Löschen</button>{% endif %}</div>
+        <div style="display:flex"><button type="button" class="w-mehr" aria-label="Mehr" style="width:76px;border:0;background:#8E8E93;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:12px;cursor:pointer"><span style="font-size:22px;line-height:18px">•••</span>Mehr</button>
+          <button type="button" class="w-ok" aria-label="Erledigt" style="width:76px;border:0;background:#1F7A4D;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:12px;cursor:pointer"><span style="font-size:24px;line-height:20px">✓</span>Erledigt</button></div>
+      </div>
+      <a class="card" href="/m/{{ r.mid }}" style="position:relative;margin:0;transition:transform .25s;touch-action:pan-y"><div class="grow">
+      <div class="t" style="font-size:15px">{{ r.beschreibung }}</div>
+      <div class="s">{% if r.datum %}seit {{ r.datum|datum }}{% endif %}{% if r.von %} · {{ r.von }}{% endif %}{% if r.p_alle %} · {{ r.p_fertig }}/{{ r.p_alle }} erledigt{% endif %}</div>
+      {% if r.t_fehlt %}<span class="badge benötigt" style="display:inline-block;margin-top:4px;font-size:12px;padding:2px 8px">wartet auf {{ r.t_fehlt }} {{ 'Teil' if r.t_fehlt == 1 else 'Teile' }}</span>{% endif %}
+    </div><span style="font-size:22px;color:#9AA096">›</span></a>
+    </div>
+    <div class="mehrbox" hidden style="margin-top:6px;border:1px solid var(--line);border-radius:14px;overflow:hidden">
+      <input type="file" accept="image/*" class="fotoinput2" data-rid="{{r.id}}" data-mid="{{r.mid}}" style="display:none">
+      <button type="button" class="ak-foto" style="display:flex;align-items:center;gap:10px;width:100%;height:46px;padding:0 14px;font-size:16px;background:var(--card);border:0;color:var(--fg);cursor:pointer;text-align:left">📷 <span class="grow">Foto hinzufügen</span></button>
+      {% if ziele %}<button type="button" class="ak-intern" style="display:flex;align-items:center;gap:10px;width:100%;height:46px;padding:0 14px;font-size:16px;background:var(--card);border:0;border-top:1px solid var(--line2);color:var(--fg);cursor:pointer;text-align:left">✉️ <span class="grow">An Benutzer senden</span></button>{% endif %}
+      <button type="button" class="ak-teilen" data-text="{{ st }}" style="display:flex;align-items:center;gap:10px;width:100%;height:46px;padding:0 14px;font-size:16px;background:var(--card);border:0;border-top:1px solid var(--line2);color:var(--fg);cursor:pointer;text-align:left"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M8 7l4-4 4 4"/><path d="M5 11v8a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-8"/></svg> <span class="grow">Extern teilen (WhatsApp, Mail …)</span></button>
+      <div class="fotohinweis muted" hidden style="padding:8px 14px;border-top:1px solid var(--line2)"></div>
+    </div>
+    {% if ziele %}<form class="senden" style="display:none;flex-direction:column;gap:6px;margin-top:6px;margin-bottom:2px"><input type="hidden" name="was" value="arbeit"><input type="hidden" name="rid" value="{{r.id}}">
+      <div class="row" style="gap:8px"><select name="uid" class="grow" style="min-width:0"><option value="">📤 Senden an …</option>{% for z in ziele %}<option value="{{z.id}}">{{z.name}} ({{z.wege}})</option>{% endfor %}</select>
+      <button class="btn dark" style="flex:none">Senden</button></div><div class="ergebnis"></div></form>{% endif %}
+    <form method="post" action="/m/{{ r.mid }}" class="box abhaken" hidden style="margin-top:6px;display:flex;flex-direction:column;gap:8px;border:1px solid #1F7A4D">
+      <input type="hidden" name="art" value="erledigt"><input type="hidden" name="rid" value="{{ r.id }}"><input type="hidden" name="zurueck" value="arbeiten">
       <b style="font-size:15px">„{{ r.beschreibung }}“ erledigt?</b>
       <div class="row">{% if r.kategorie in mit_zaehler %}<label class="f grow">{{ 'Kilometer' if r.kategorie == 'fzg' else 'Stunden' }}<input name="stand" inputmode="decimal" value="{{ staende[r.mid]|round|int if staende[r.mid] is not none else '' }}"></label>{% endif %}
         <label class="f grow">Datum<input type="date" name="datum" value="{{ heute }}"></label></div>
       <div class="row" style="gap:8px"><button type="button" class="btn zu" style="background:var(--card);color:var(--fg);border:1px solid var(--eingabe)">Abbrechen</button>
         <button class="btn grow" style="background:#1F7A4D">✓ Erledigt</button></div>
-      <div class="aktionen2" style="display:flex;gap:6px;border-top:1px solid var(--line);padding-top:10px"><input type="file" accept="image/*" class="fotoinput2" data-rid="{{r.id}}" data-mid="{{r.mid}}" style="display:none"><button type="button" class="ak-foto" style="flex:1;display:flex;align-items:center;justify-content:center;gap:6px;height:40px;font-size:14px;background:var(--card);border:1px solid var(--eingabe);border-radius:10px;padding:0 6px;cursor:pointer;color:var(--fg)">📷 Foto</button>{% if ziele %}<button type="button" class="ak-intern" style="flex:1;display:flex;align-items:center;justify-content:center;gap:6px;height:40px;font-size:14px;background:var(--card);border:1px solid var(--eingabe);border-radius:10px;padding:0 6px;cursor:pointer;color:var(--fg)">✉️ Senden</button>{% endif %}<button type="button" class="ak-teilen" data-text="{{ st }}" style="flex:1;display:flex;align-items:center;justify-content:center;gap:6px;height:40px;font-size:14px;background:var(--card);border:1px solid var(--eingabe);border-radius:10px;padding:0 6px;cursor:pointer;color:var(--fg)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M8 7l4-4 4 4"/><path d="M5 11v8a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-8"/></svg> Teilen</button></div>
-      <div class="fotohinweis muted" hidden>Foto wird hochgeladen …</div>
     </form>
-    {% if ziele %}<form class="senden" style="display:none;flex-direction:column;gap:6px;margin-top:6px"><input type="hidden" name="was" value="arbeit"><input type="hidden" name="rid" value="{{r.id}}">
-      <div class="row" style="gap:8px"><select name="uid" class="grow" style="min-width:0"><option value="">📤 Senden an …</option>{% for z in ziele %}<option value="{{z.id}}">{{z.name}} ({{z.wege}})</option>{% endfor %}</select>
-      <button class="btn dark" style="flex:none">Senden</button></div><div class="ergebnis"></div></form>{% endif %}
-    {% if darf_loeschen %}<form method="post" action="/m/{{ r.mid }}" class="box loeschen" hidden style="margin-top:6px;display:flex;flex-direction:row;align-items:center;gap:10px;border:1px solid var(--rot-rand);background:var(--rot-bg)"
-        onsubmit="return confirm('Arbeit „{{ r.beschreibung|replace("'", "") }}“ wirklich löschen?')">
-      <input type="hidden" name="art" value="rep_del"><input type="hidden" name="rid" value="{{ r.id }}"><input type="hidden" name="zurueck" value="arbeiten">
-      <span class="grow" style="font-size:15px;color:var(--rot)">Arbeit löschen?</span>
-      <button type="button" class="btn zu" style="background:var(--card);color:var(--fg);border:1px solid var(--eingabe)">Abbrechen</button>
-      <button class="btn" aria-label="Löschen" title="Löschen" style="background:#C0392B;width:52px;padding:0;display:flex;align-items:center;justify-content:center">
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/><path d="M10 11v6"/><path d="M14 11v6"/></svg></button>
-    </form>{% endif %}
+    {% if darf_loeschen %}<form method="post" action="/m/{{ r.mid }}" class="loeschen" hidden><input type="hidden" name="art" value="rep_del"><input type="hidden" name="rid" value="{{ r.id }}"><input type="hidden" name="zurueck" value="arbeiten"></form>{% endif %}
     </div>
     {% endfor %}
   </div>
   {% else %}<p>Keine offenen Arbeiten. 👍</p>{% endfor %}
-  {% if rows %}<div class="muted">Tipp: Arbeit nach links wischen = abhaken{% if darf_loeschen %}, nach rechts wischen = löschen{% endif %}.</div>{% endif %}
+  {% if rows %}<div class="muted">Tipp: Arbeit nach links wischen = erledigt oder mehr{% if darf_loeschen %}, nach rechts wischen = löschen{% endif %}.</div>{% endif %}
 </main>
-<style>.abhaken[hidden],.loeschen[hidden]{display:none!important}</style>
+<style>.abhaken[hidden],.mehrbox[hidden]{display:none!important}.wisch{margin-bottom:0}.wbahn .card{border-radius:14px}</style>
 {{ SENDEN_JS|safe }}
 <script>
 function verkleinern(datei, fertig){
@@ -2096,32 +2101,49 @@ function verkleinern(datei, fertig){
   img.onerror = function(){ URL.revokeObjectURL(url); fertig(datei); };
   img.src = url;
 }
+var alleWisch = [];
 document.querySelectorAll('.wisch').forEach(function(w){
-  var karte = w.querySelector('.card'), form = w.querySelector('.abhaken'), del = w.querySelector('.loeschen'), x0 = null, y0 = 0, dx = 0, quer = null;
-  var sendf = w.querySelector('form.senden');
-  function auf(){ form.hidden = false; if (del) del.hidden = true; karte.style.transform = ''; }
-  function zu(){ form.hidden = true; if (del) del.hidden = true; if (sendf) sendf.style.display = 'none'; karte.style.transform = ''; }
-  function loeschAuf(){ form.hidden = true; del.hidden = false; karte.style.transform = ''; }
-  karte.addEventListener('touchstart', function(e){ var t = e.touches[0]; if (t.clientX < 40) { x0 = null; return; }   // linker Rand = zurück
-    x0 = t.clientX; y0 = t.clientY; dx = 0; quer = null; karte.style.transition = 'none'; }, {passive: true});
+  var karte = w.querySelector('.card'), form = w.querySelector('.abhaken'), mehr = w.querySelector('.mehrbox'),
+      sendf = w.querySelector('form.senden'), darfDel = w.dataset.loeschen === '1',
+      LINKS = -152, RECHTS = 76, pos = 0, x0 = null, y0 = 0, dx = 0, quer = null;
+  var hinten = w.querySelector('.whinten');
+  function setze(p, weich){ pos = p; karte.style.transition = weich === false ? 'none' : 'transform .25s'; karte.style.transform = p ? 'translateX(' + p + 'px)' : '';
+    if (p) hinten.style.visibility = 'visible';
+    else setTimeout(function(){ if (!pos) hinten.style.visibility = 'hidden'; }, weich === false ? 0 : 260); }
+  function zuklappen(){ setze(0); }
+  function alleZu(){ form.hidden = true; mehr.hidden = true; if (sendf) sendf.style.display = 'none'; }
+  w.zuklappen = zuklappen; alleWisch.push(w);
+  karte.addEventListener('touchstart', function(e){ var t = e.touches[0]; if (t.clientX < 40 && pos === 0) { x0 = null; return; }   // linker Rand = zurück
+    alleWisch.forEach(function(a){ if (a !== w) a.zuklappen(); });
+    x0 = t.clientX; y0 = t.clientY; dx = 0; quer = null; }, {passive: true});
   karte.addEventListener('touchmove', function(e){
     if (x0 === null) return;
     var t = e.touches[0]; dx = t.clientX - x0;
     if (quer === null && (Math.abs(dx) > 8 || Math.abs(t.clientY - y0) > 8)) quer = Math.abs(dx) > Math.abs(t.clientY - y0);
-    if (quer) karte.style.transform = 'translateX(' + Math.max(Math.min(dx, 120), -120) + 'px)';
+    if (!quer) return;
+    var p = pos + dx; p = Math.max(LINKS - 30, Math.min(darfDel ? RECHTS + 30 : 0, p));
+    setze(p, false);
   }, {passive: true});
   karte.addEventListener('touchend', function(){
-    karte.style.transition = 'transform .2s';
-    var offen = !form.hidden || (del && !del.hidden);
-    if (quer && dx < -60) { if (offen) zu(); else auf(); karte.dataset.gewischt = '1'; }
-    else if (quer && dx > 60) { if (offen) zu(); else if (del) loeschAuf(); karte.dataset.gewischt = '1'; }
-    else karte.style.transform = '';
-    x0 = null;
+    if (x0 === null) return; x0 = null;
+    if (!quer) return;
+    karte.dataset.gewischt = '1';
+    var p = pos;
+    if (p < LINKS / 2) setze(LINKS); else if (darfDel && p > RECHTS / 2) setze(RECHTS); else setze(0);
   });
-  karte.addEventListener('click', function(e){ if (karte.dataset.gewischt) { e.preventDefault(); delete karte.dataset.gewischt; } });
-  form.querySelector('.zu').addEventListener('click', zu);
-  if (del) del.querySelector('.zu').addEventListener('click', zu);
-  w.querySelectorAll('.aktionen2 button').forEach(function(k){
+  karte.addEventListener('click', function(e){
+    if (karte.dataset.gewischt) { e.preventDefault(); delete karte.dataset.gewischt; return; }
+    if (pos !== 0) { e.preventDefault(); zuklappen(); }      // offen -> erst mal nur zuschieben
+  });
+  w.querySelector('.w-ok').addEventListener('click', function(){ zuklappen(); var war = !form.hidden; alleZu(); form.hidden = war; });
+  w.querySelector('.w-mehr').addEventListener('click', function(){ zuklappen(); var war = !mehr.hidden; alleZu(); mehr.hidden = war; });
+  var del = w.querySelector('.w-del');
+  if (del) del.addEventListener('click', function(){
+    if (confirm('Arbeit „' + w.querySelector('.t').textContent.trim() + '“ wirklich löschen?')) w.querySelector('form.loeschen').submit();
+    else zuklappen();
+  });
+  form.querySelector('.zu').addEventListener('click', function(){ form.hidden = true; });
+  w.querySelectorAll('.mehrbox button').forEach(function(k){
     k.addEventListener('click', function(){
       if (k.classList.contains('ak-foto')) w.querySelector('.fotoinput2').click();
       else if (k.classList.contains('ak-intern')) sendf.style.display = sendf.style.display === 'none' ? 'flex' : 'none';
