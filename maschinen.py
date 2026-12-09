@@ -6,7 +6,7 @@ import sqlite3, datetime, os, secrets, time
 from flask import Flask, request, redirect, render_template_string, g, abort, session, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
-VERSION = "2026.12.09-49"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
+VERSION = "2026.12.09-51"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -213,7 +213,14 @@ h2{margin:0;font-size:18px}
 .tag{background:#3A5E45;border-radius:6px;padding:5px 10px;font-size:14px}
 input,select,textarea{color:var(--fg);width:100%;height:46px;border:1px solid var(--eingabe);border-radius:12px;padding:0 12px;font:inherit;font-size:16px;background:var(--card)}
 textarea{height:80px;padding:10px 12px}
-form.box{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:10px}
+.karte{display:flex;flex-direction:column;gap:10px}
+form.karten{display:flex;flex-direction:column;gap:14px}
+.kt{font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+/* iPhone: Datums-/Monatsfelder sonst breiter als die anderen Felder */
+input[type=date],input[type=month],input[type=time]{-webkit-appearance:none;appearance:none;display:block;min-width:0;max-width:100%;box-sizing:border-box;text-align:left}
+input[type=date]::-webkit-date-and-time-value,input[type=month]::-webkit-date-and-time-value,input[type=time]::-webkit-date-and-time-value{text-align:left;margin:0}
+label.f{min-width:0}
+.karte,form.box{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:10px}
 label.f{display:flex;flex-direction:column;gap:5px;font-size:14px;font-weight:600}
 .btn{display:flex;align-items:center;justify-content:center;height:48px;border-radius:12px;border:none;background:#24452E;color:#fff;font:inherit;font-weight:600;font-size:16px;cursor:pointer;padding:0 16px}
 .btn.dark{background:var(--dunkelknopf)}
@@ -1001,7 +1008,9 @@ def index():
 FORM = """
 <header><a class="back" href="{{zurueck}}">‹ Abbrechen</a><h1>{{titel}}</h1></header>
 <main>
-<form class="box" method="post">
+<form class="karten" method="post">
+<div class="karte">
+  <div class="kt">Symbol</div>
   <div class="f" style="font-size:14px;font-weight:600">Kategorie: <span id="kat-name" style="font-weight:600;color:var(--accent)"></span></div>
   <div class="seg symbole">
     {% for k, t in kategorien.items() %}<label title="{{t}}"><input type="radio" name="kategorie" value="{{k}}" data-name="{{t}}" {% if kat==k %}checked{% endif %} onchange="umschalten()"><span><img src="/bild/{{ kat_bild[k] }}.png?v=17" alt="{{t}}"></span></label>{% endfor %}
@@ -1013,6 +1022,9 @@ FORM = """
       {% for k, t in liste.items() %}<label title="{{t}}"><input type="radio" name="art_{{kk}}" value="{{k}}" data-name="{{t}}" {% if gew==k %}checked{% endif %} onchange="umschalten()"><span><img src="/bild/{{k}}.png?v=17" alt="{{t}}"></span></label>{% endfor %}
     </div>
   </div>{% endfor %}
+</div>
+<div class="karte">
+  <div class="kt">Angaben</div>
   <label class="f">Name<input name="name" required value="{{m.name if m else ''}}"></label>
   <label class="f" id="f-kz">Kennzeichen<input name="kennzeichen" value="{{m.kennzeichen if m else ''}}" placeholder="z. B. BKS-AB 123" autocapitalize="characters" autocomplete="off" style="text-transform:uppercase"></label>
   {% if not m %}<div class="row" id="f-stand">
@@ -1020,9 +1032,14 @@ FORM = """
     <label class="f grow" id="f-km0">Kilometer (optional)<input name="km" inputmode="decimal" placeholder="z. B. 12500"></label></div>{% endif %}
   <label class="f" id="f-nr">Serien- oder Inventarnummer<input name="nummer" value="{{m.nummer if m else ''}}" placeholder="z. B. AG-03"></label>
   <label class="f">Typ<input name="typ" value="{{m.typ if m else ''}}" placeholder="z. B. Traktor, Stapler, Mulcher"></label>
-  <label class="f" id="f-tuev">Nächster TÜV – Monat und Jahr <span class="muted">(leer lassen = keine Erinnerung)</span><input type="month" name="tuev" value="{{ m.tuev[:7] if m and m.tuev else '' }}"></label>
-  <div style="background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:8px">
-    <div style="font-size:15px;font-weight:600">Kundendienst-Erinnerung <span class="muted">(leer lassen = keine)</span></div>
+</div>
+<div class="karte" id="f-tuev">
+  <div class="kt">TÜV</div>
+  <label class="f">Nächster TÜV – Monat und Jahr <span class="muted">(leer lassen = keine Erinnerung)</span><input type="month" name="tuev" value="{{ m.tuev[:7] if m and m.tuev else '' }}"></label>
+</div>
+<div class="karte">
+    <div class="kt">Kundendienst-Erinnerung</div>
+    <div class="muted" style="margin-top:-6px">Leer lassen = keine Erinnerung</div>
     <div class="row">
       <label class="f grow" id="f-iv"><span id="f-iv-t">Alle … Stunden</span><input name="kd_intervall" inputmode="decimal" value="{{ std(m.kd_intervall) if m and m.kd_intervall else '' }}" placeholder="z. B. 500"></label>
       <label class="f grow">Alle … Monate<input name="kd_monate" inputmode="numeric" value="{{ m.kd_monate if m and m.kd_monate else '' }}" placeholder="z. B. 12"></label>
@@ -1030,12 +1047,16 @@ FORM = """
     <label class="f">Oder fester Termin: nächster Kundendienst am<input type="date" name="kd_datum" value="{{ m.kd_datum if m and m.kd_datum else '' }}"></label>
     <div class="muted" id="f-iv-h">Stunden/km: fällig bei festen Marken, z. B. bei 500: 500, 1.000, 1.500 … Monate zählen ab dem letzten Kundendienst. Der feste Termin springt nach dem Kundendienst ein Jahr weiter. Was zuerst erreicht ist, zählt.</div>
   </div>
-  <div id="f-oel" style="background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:8px">
+<div class="karte" id="f-oel">
+    <div class="kt">Öl</div>
     <label class="row" style="font-size:15px;font-weight:600;min-height:40px"><input type="checkbox" name="oel" {% if oel %}checked{% endif %} style="width:24px;height:24px;height:24px"> Hat Öl – Ölwechsel eintragen</label>
     <label class="f">Welches Öl?<input name="oelname" value="{{ oel.name if oel else 'Getriebeöl' }}"></label>
   </div>
-  <label class="f">Notiz<textarea name="notiz" placeholder="z. B. Baujahr, Ölsorte, Reifengröße">{{ (m.notiz or '') if m else '' }}</textarea></label>
-  <button class="btn" style="width:100%;margin-top:6px">Speichern</button>
+<div class="karte">
+  <div class="kt">Notiz</div>
+  <label class="f"><textarea name="notiz" placeholder="z. B. Baujahr, Ölsorte, Reifengröße">{{ (m.notiz or '') if m else '' }}</textarea></label>
+</div>
+  <button class="btn" style="width:100%">Speichern</button>
 </form>
 <div style="height:calc(90px + env(safe-area-inset-bottom))"></div>
 </main>
