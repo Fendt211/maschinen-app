@@ -6,7 +6,7 @@ import sqlite3, datetime, os, secrets, time
 from flask import Flask, request, redirect, render_template_string, g, abort, session, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
-VERSION = "2026.12.09-48"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
+VERSION = "2026.12.09-49"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -1013,7 +1013,6 @@ FORM = """
       {% for k, t in liste.items() %}<label title="{{t}}"><input type="radio" name="art_{{kk}}" value="{{k}}" data-name="{{t}}" {% if gew==k %}checked{% endif %} onchange="umschalten()"><span><img src="/bild/{{k}}.png?v=17" alt="{{t}}"></span></label>{% endfor %}
     </div>
   </div>{% endfor %}
-  </div>
   <label class="f">Name<input name="name" required value="{{m.name if m else ''}}"></label>
   <label class="f" id="f-kz">Kennzeichen<input name="kennzeichen" value="{{m.kennzeichen if m else ''}}" placeholder="z. B. BKS-AB 123" autocapitalize="characters" autocomplete="off" style="text-transform:uppercase"></label>
   {% if not m %}<div class="row" id="f-stand">
@@ -1035,9 +1034,10 @@ FORM = """
     <label class="row" style="font-size:15px;font-weight:600;min-height:40px"><input type="checkbox" name="oel" {% if oel %}checked{% endif %} style="width:24px;height:24px;height:24px"> Hat Öl – Ölwechsel eintragen</label>
     <label class="f">Welches Öl?<input name="oelname" value="{{ oel.name if oel else 'Getriebeöl' }}"></label>
   </div>
-  <label class="f">Notiz<textarea name="notiz" placeholder="z. B. Baujahr, Ölsorte, Reifengröße">{{m.notiz if m else ''}}</textarea></label>
-  <button class="btn">Speichern</button>
+  <label class="f">Notiz<textarea name="notiz" placeholder="z. B. Baujahr, Ölsorte, Reifengröße">{{ (m.notiz or '') if m else '' }}</textarea></label>
+  <button class="btn" style="width:100%;margin-top:6px">Speichern</button>
 </form>
+<div style="height:calc(90px + env(safe-area-inset-bottom))"></div>
 </main>
 <script>
 function umschalten(){
