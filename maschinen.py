@@ -6,7 +6,7 @@ import sqlite3, datetime, os, secrets, time
 from flask import Flask, request, redirect, render_template_string, g, abort, session, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
-VERSION = "2026.12.09-51"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
+VERSION = "2026.12.10-52"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -2593,6 +2593,95 @@ def sichern():
         meta_set("backup_status", f"FEHLER {datetime.datetime.now():%d.%m.%Y %H:%M}: {e}")
         return False, f"Sicherung fehlgeschlagen: {e}"
 
+LOKAL_SICHERUNG = os.path.join(HIER, "sicherungen")      # Stand vor dem Zurückspielen (auf dem Pi selbst)
+
+def _usb_basis():
+    return os.path.join(meta_get("backup_pfad", "/mnt/usb").rstrip("/") or "/mnt/usb", "maschinen-sicherung")
+
+def sicherungen_liste():
+    """Alle Sicherungen, die man zurückspielen kann: (Schlüssel, Anzeige, Pfad zur Datenbank), neueste zuerst."""
+    out = []
+    basis = _usb_basis()
+    try:
+        for d in sorted(os.listdir(basis), reverse=True):
+            pfad = os.path.join(basis, d, "maschinen.db")
+            if len(d) == 10 and d[4] == "-" and os.path.isfile(pfad):
+                out.append(("usb:" + d, f"USB-Stick – {d[8:10]}.{d[5:7]}.{d[:4]}", pfad))
+    except OSError:
+        pass
+    try:
+        for d in sorted(os.listdir(LOKAL_SICHERUNG), reverse=True):
+            pfad = os.path.join(LOKAL_SICHERUNG, d, "maschinen.db")
+            if os.path.isfile(pfad):
+                t = datetime.datetime.strptime(d[:19], "%Y-%m-%d_%H-%M-%S")
+                out.append(("lokal:" + d, f"Stand vor dem Zurückspielen – {t:%d.%m.%Y %H:%M} Uhr", pfad))
+    except (OSError, ValueError):
+        pass
+    return out
+
+def stand_lokal_sichern():
+    """Aktuellen Stand auf dem Pi sichern (vor dem Zurückspielen). Behält die letzten 10."""
+    import shutil
+    jetzt = datetime.datetime.now()
+    ziel = os.path.join(LOKAL_SICHERUNG, f"{jetzt:%Y-%m-%d_%H-%M-%S}-vor-zurueckspielen")
+    n = 2
+    while os.path.exists(ziel):                      # nie eine vorhandene Sicherung überschreiben
+        ziel = os.path.join(LOKAL_SICHERUNG, f"{jetzt:%Y-%m-%d_%H-%M-%S}-vor-zurueckspielen-{n}"); n += 1
+    os.makedirs(ziel)
+    quelle, kopie = sqlite3.connect(DB), sqlite3.connect(os.path.join(ziel, "maschinen.db"))
+    quelle.backup(kopie)
+    kopie.close(); quelle.close()
+    alte = sorted(os.listdir(LOKAL_SICHERUNG))
+    for alt in alte[:-10]:
+        shutil.rmtree(os.path.join(LOKAL_SICHERUNG, alt), ignore_errors=True)
+    return ziel
+
+def zurueckspielen(schluessel):
+    """Spielt eine Sicherung zurück. Vorher wird der aktuelle Stand automatisch gesichert."""
+    import shutil
+    treffer = [x for x in sicherungen_liste() if x[0] == schluessel]
+    if not treffer:
+        return False, "Diese Sicherung gibt es nicht (mehr)."
+    _, anzeige, pfad = treffer[0]
+    try:
+        pruef = sqlite3.connect(f"file:{pfad}?mode=ro", uri=True)
+        ok = pruef.execute("PRAGMA integrity_check").fetchone()[0] == "ok" and \
+             pruef.execute("SELECT count(*) FROM sqlite_master WHERE name='maschine'").fetchone()[0] == 1
+        pruef.close()
+        if not ok:
+            return False, "Die Sicherung ist beschädigt oder keine Maschinen-Datenbank – nichts geändert."
+    except Exception as e:
+        return False, f"Sicherung lässt sich nicht lesen – nichts geändert: {e}"
+    # Sicherung erst komplett in den Speicher lesen – so ist sie sicher, egal was danach passiert
+    speicher = sqlite3.connect(":memory:")
+    quelle = sqlite3.connect(f"file:{pfad}?mode=ro", uri=True)
+    quelle.backup(speicher); quelle.close()
+    try:
+        vorher = stand_lokal_sichern()
+    except Exception as e:
+        return False, f"Der aktuelle Stand konnte nicht gesichert werden, deshalb wurde nichts zurückgespielt: {e}"
+    behalten = {k: meta_get(k) for k in ("backup_pfad", "update_url")}   # Einstellungen, die zum Gerät gehören
+    d = g.pop("db", None)
+    if d:
+        d.close()
+    ziel = sqlite3.connect(DB)
+    speicher.backup(ziel)
+    ziel.close(); speicher.close()
+    init_db()                                        # ältere Sicherung auf den aktuellen Aufbau bringen
+    for k, v in behalten.items():
+        if v:
+            meta_set(k, v)
+    # Fotos vom Stick zurückholen, die auf dem Pi fehlen (vorhandene bleiben)
+    fquelle = os.path.join(_usb_basis(), "fotos")
+    if schluessel.startswith("usb:") and os.path.isdir(fquelle):
+        os.makedirs(FOTOS, exist_ok=True)
+        for f_ in os.listdir(fquelle):
+            if not os.path.exists(os.path.join(FOTOS, f_)):
+                shutil.copy2(os.path.join(fquelle, f_), FOTOS)
+    return True, (f"Zurückgespielt: {anzeige}. Der Stand von eben ist gesichert und steht in der Liste als "
+                  f"„Stand vor dem Zurückspielen – {os.path.basename(vorher)[8:10]}.{os.path.basename(vorher)[5:7]}.{os.path.basename(vorher)[:4]} "
+                  f"{os.path.basename(vorher)[11:13]}:{os.path.basename(vorher)[14:16]} Uhr“.")
+
 def faellig_liste():
     """Alles, was gerade fällig ist: Kundendienst und TÜV. Liste von (Schlüssel, Text)."""
     out = []
@@ -2872,6 +2961,12 @@ def einstellungen():
         elif f.get("art") == "sichern":
             ok, txt = sichern()
             meldung = ("ok" if ok else "rot", txt)
+        elif f.get("art") == "zurueck":
+            ok, txt = zurueckspielen(f.get("sicherung", ""))
+            meldung = ("ok" if ok else "rot", txt)
+            if ok and not db().execute("SELECT 1 FROM benutzer WHERE id=?", (session.get("uid"),)).fetchone():
+                session.clear()                  # den Benutzer gab es in der Sicherung nicht
+                return redirect("/login")
         if meldung:                       # Meldung erscheint beim Knopf, der gedrückt wurde
             ort = {"test": "po", "faellig": "po", "update_jetzt": "update_suchen"}.get(f.get("art"), f.get("art"))
             meldung = (meldung[0], meldung[1], ort)
@@ -2967,6 +3062,18 @@ def einstellungen():
     {{ hinweis('update_suchen') }}
     {% if v.update_neu and version_zahl(v.update_neu) > version_zahl(version) %}<button class="btn" form="f-update" onclick="return confirm('Version {{ version_de(v.update_neu) }} jetzt einspielen? Deine Daten bleiben erhalten.')">Jetzt aktualisieren auf {{ version_de(v.update_neu) }}</button>{% endif %}
   </form>
+  <form class="box" id="zurueck" method="post" style="display:flex;flex-direction:column;gap:10px"
+        onsubmit="var s=this.sicherung; return s.value && confirm('Sicherung „' + s.options[s.selectedIndex].text + '“ zurückspielen?\\n\\nAlles, was seitdem eingetragen wurde, ist danach weg. Der jetzige Stand wird vorher automatisch gesichert und kann wieder zurückgeholt werden.')">
+    <input type="hidden" name="art" value="zurueck">
+    <h2>Sicherung zurückspielen</h2>
+    {% if sicherungen %}
+    <div class="muted">Holt einen älteren Stand der Daten zurück. Vorher wird der jetzige Stand automatisch auf dem Pi gesichert – den findest du danach hier als „Stand vor dem Zurückspielen“.</div>
+    <label class="f">Welche Sicherung?<select name="sicherung"><option value="">Bitte auswählen …</option>
+      {% for k, t, _ in sicherungen %}<option value="{{k}}">{{t}}</option>{% endfor %}</select></label>
+    <button class="btn dark">Zurückspielen</button>
+    {% else %}<div class="muted">Keine Sicherung gefunden. Steckt der USB-Stick, und wurde schon einmal gesichert?</div>{% endif %}
+    {{ hinweis('zurueck') }}
+  </form>
   <form method="post" id="f-update"><input type="hidden" name="art" value="update_jetzt"></form>
   <form method="post" id="f-test"><input type="hidden" name="art" value="test"></form>
   <form method="post" id="f-mailtest"><input type="hidden" name="art" value="mailtest"></form>
@@ -2976,7 +3083,7 @@ def einstellungen():
     c.addEventListener('change', function(){ document.getElementById('teil-' + c.dataset.teil).hidden = !c.checked; });
   });
   </script>
-</main>""", meldung=meldung, version=VERSION, version_de=version_de, version_zahl=version_zahl, v=dict({k: meta_get(k) for k in ("betrieb", "update_url", "update_neu", "po_user", "po_token", "backup_pfad", "app_url", "backup_status",
+</main>""", meldung=meldung, sicherungen=sicherungen_liste(), version=VERSION, version_de=version_de, version_zahl=version_zahl, v=dict({k: meta_get(k) for k in ("betrieb", "update_url", "update_neu", "po_user", "po_token", "backup_pfad", "app_url", "backup_status",
                                          "mail_server", "mail_port", "mail_user", "mail_von", "mail_an")},
                      mail_pw_da=bool(meta_get("mail_pw")), po_wann=rhythmus("po"), mail_wann=rhythmus("mail"),
                      po_aktiv=aktiv("po"), mail_aktiv=aktiv("mail"), usb_aktiv=aktiv("usb"),
