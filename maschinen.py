@@ -6,7 +6,7 @@ import sqlite3, datetime, os, secrets, time
 from flask import Flask, request, redirect, render_template_string, g, abort, session, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
-VERSION = "2026.12.11-58"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
+VERSION = "2026.12.11-59"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -343,6 +343,42 @@ details.tick[open] .check{border-color:#1F7A4D;background:var(--gr-bg)}
     if (!/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
     var y = window.scrollY;
     setTimeout(function(){ if (!document.activeElement || !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) window.scrollTo(0, y); }, 50);
+  });
+})();
+/* Speichern ohne Neuladen: Formulare im Hintergrund abschicken und nur den Inhalt austauschen –
+   die Seite bleibt stehen und flackert nicht. Geht etwas schief, wird ganz normal abgeschickt. */
+(function(){
+  if (!window.fetch || !window.DOMParser || window.__ohneNeuladen) return;
+  window.__ohneNeuladen = true;
+  var key = 'pos:' + location.pathname;
+  document.addEventListener('submit', function(e){
+    var f = e.target, sub = e.submitter;
+    if (e.defaultPrevented || f.dataset.normal !== undefined || (f.method || '').toLowerCase() !== 'post' || f.target) return;
+    var ziel = new URL(f.getAttribute('action') || location.href, location.href);
+    if (ziel.origin !== location.origin || ziel.pathname === '/login') return;
+    e.preventDefault();
+    var daten = new FormData(f);
+    if (sub && sub.name) daten.append(sub.name, sub.value);
+    var knoepfe = f.querySelectorAll('button'); knoepfe.forEach(function(b){ b.disabled = true; });
+    var normal = function(){ knoepfe.forEach(function(b){ b.disabled = false; }); f.dataset.normal = ''; if (sub && sub.name) { var h = document.createElement('input'); h.type = 'hidden'; h.name = sub.name; h.value = sub.value; f.appendChild(h); } HTMLFormElement.prototype.submit.call(f); };
+    fetch(ziel.href, {method: 'POST', body: daten, credentials: 'same-origin'}).then(function(r){
+      var url = new URL(r.url || ziel.href);
+      if (!r.ok || url.pathname !== location.pathname || (r.headers.get('Content-Type') || '').indexOf('text/html') < 0) {
+        if (r.ok && r.redirected) { location.assign(r.url); return; }
+        throw 0;
+      }
+      return r.text().then(function(html){
+        var neu = new DOMParser().parseFromString(html, 'text/html'), alt = document.querySelector('.wrap'), inhalt = neu.querySelector('.wrap');
+        if (!alt || !inhalt) throw 0;
+        var y = window.scrollY;
+        alt.innerHTML = inhalt.innerHTML;
+        if (neu.title) document.title = neu.title;
+        alt.querySelectorAll('script').forEach(function(a){ var b = document.createElement('script'); b.textContent = a.textContent; a.replaceWith(b); });
+        window.scrollTo(0, y);
+        try { sessionStorage.removeItem(key); } catch (x) {}
+        var m = document.getElementById('meldung'); if (m) { var rr = m.getBoundingClientRect(); if (rr.top < 0 || rr.bottom > innerHeight) m.scrollIntoView({block: 'center'}); }
+      });
+    }).catch(normal);
   });
 })();
 </script></body></html>"""
@@ -1730,7 +1766,7 @@ Teile:{% for t in teile_je.get(a.id) %}
         {% if t.status_von %}<div class="s">{{t.status}}: {{t.status_von}}</div>{% endif %}
         {% if offen or t.rep_id %}<details style="margin-top:4px"><summary class="s" style="color:var(--accent);font-weight:600;cursor:pointer">{{ 'Andere Arbeit zuordnen' if t.rep_id else 'Einer Arbeit zuordnen' }}</summary>
           <form method="post" style="margin-top:6px"><input type="hidden" name="art" value="teil_zuordnen"><input type="hidden" name="tid" value="{{t.id}}">
-            <select name="rep_id" onchange="this.form.submit()"><option value="" {% if not t.rep_id %}selected{% endif %}>– keine Arbeit –</option>
+            <select name="rep_id" onchange="this.form.requestSubmit ? this.form.requestSubmit() : this.form.submit()"><option value="" {% if not t.rep_id %}selected{% endif %}>– keine Arbeit –</option>
               {% for a in offen %}<option value="{{a.id}}" {% if a.id == t.rep_id %}selected{% endif %}>{{a.beschreibung}}</option>{% endfor %}</select></form>
         </details>{% endif %}
       </div>
@@ -2275,7 +2311,7 @@ document.querySelectorAll('.wisch').forEach(function(w){
   w.querySelector('.w-mehr').addEventListener('click', function(){ zuklappen(); var war = !mehr.hidden; alleZu(); mehr.hidden = war; });
   var del = w.querySelector('.w-del');
   if (del) del.addEventListener('click', function(){
-    if (confirm('Arbeit „' + w.querySelector('.t').textContent.trim() + '“ wirklich löschen?')) w.querySelector('form.loeschen').submit();
+    if (confirm('Arbeit „' + w.querySelector('.t').textContent.trim() + '“ wirklich löschen?')) { var lf = w.querySelector('form.loeschen'); if (lf.requestSubmit) lf.requestSubmit(); else lf.submit(); }
     else zuklappen();
   });
   form.querySelector('.zu').addEventListener('click', function(){ form.hidden = true; });
