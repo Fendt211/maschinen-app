@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Maschinen-App – Installationsanleitung</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e7e4df,#171513);--ink:light-dark(#141414,#ece8e2);--panel:light-dark(#fff,#221f1c);--line:light-dark(#cfcac2,#3a3531);--acc:#c8371e;--code:light-dark(#f4f2ee,#14120f);--mut:light-dark(#5d5853,#a59f98);--mark:light-dark(#f9dca4,#5a4416)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+main{max-width:860px;margin:0 auto;padding:24px 16px 60px}
+h1{font-size:clamp(28px,6vw,42px);line-height:1.08;margin:0 0 8px}
+h2{font-size:22px;margin:38px 0 8px;padding-top:14px;border-top:2px solid var(--ink)}
+h3{font-size:17px;margin:20px 0 6px}
+p,li{max-width:70ch}p{margin:0 0 10px}ol,ul{padding-left:22px;margin:0 0 10px}li{margin:4px 0}
+.mut{color:var(--mut);font-size:14px}
+code{font:14px ui-monospace,Menlo,Consolas,monospace;background:var(--code);border:1px solid var(--line);border-radius:4px;padding:0 4px;overflow-wrap:anywhere}
+pre{margin:0;padding:14px 16px;background:var(--code);border:1px solid var(--line);border-radius:10px;font:14px/1.5 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
+.v{background:var(--mark);border-radius:3px;padding:0 2px}
+table{border-collapse:collapse;width:100%;margin:6px 0 12px}td,th{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}th{font-size:14px}
+a{color:var(--acc)}
+.felder{background:var(--panel);border:2px solid var(--ink);border-radius:14px;padding:16px;margin:16px 0 8px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:12px;position:sticky;top:8px;z-index:2;box-shadow:0 6px 18px rgba(0,0,0,.12)}
+.felder b{grid-column:1/-1;font-size:15px}
+label{display:flex;flex-direction:column;gap:3px;font-weight:700;font-size:14px}
+label span{font-weight:400;color:var(--mut);font-size:13px}
+input{font:16px ui-monospace,Menlo,monospace;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--code);color:var(--ink);min-height:44px}
+input:focus{outline:3px solid var(--acc);outline-offset:1px}
+@media(max-width:700px){.felder{position:static}}
+.blk{margin:10px 0 14px}.kopf{display:flex;justify-content:space-between;align-items:end;gap:10px;margin-bottom:6px}.kopf b{font-size:14px}
+button{font:700 14px system-ui,sans-serif;min-height:40px;padding:0 14px;border-radius:8px;border:0;background:var(--ink);color:var(--bg);cursor:pointer;flex:none}
+button.ok{background:#1f7a4d;color:#fff}
+.hinweis{background:var(--panel);border-left:4px solid var(--acc);padding:10px 14px;border-radius:6px;margin:10px 0}
+@media print{.felder{position:static;box-shadow:none}button{display:none}}
+</style></head><body><main>
+<h1>Maschinen-App – Installationsanleitung</h1>
+<p>Die Maschinen-App läuft auf einem Raspberry Pi im eigenen Netz und wird im Browser am Handy oder PC benutzt. Die Einrichtung dauert etwa 30 Minuten, das meiste davon ist Warten.</p>
+
+<form class="felder" id="f" autocomplete="off">
+  <b>Hier eintragen – alle Befehle unten werden damit ausgefüllt (gelb markiert).</b>
+  <label>Benutzername am Pi<span>wird in Schritt 1 festgelegt</span><input id="user" placeholder="pi" autocapitalize="off" spellcheck="false"></label>
+  <label>Adresse des Pi im Heimnetz<span>IP aus der FRITZ!Box, z. B. 192.168.178.50</span><input id="ip" placeholder="maschinen.local" autocapitalize="off" spellcheck="false"></label>
+  <label>MyFRITZ!-Adresse oder Domain<span>z. B. abcd1234efgh.myfritz.net</span><input id="host" placeholder="abcd1234efgh.myfritz.net" autocapitalize="off" spellcheck="false"></label>
+</form>
+<p class="mut">Die Angaben bleiben nur in diesem Browser gespeichert. Ein Wert, der noch fehlt, steht als Platzhalter in Großbuchstaben da.</p>
+
+<h2>Was du brauchst</h2>
+<table><tr><th>Teil</th><th>Hinweis</th></tr>
+<tr><td>Raspberry Pi (2, 3, 4 oder 5)</td><td>ein Pi 2 reicht</td></tr>
+<tr><td>Netzteil für den Pi</td><td>passend zum Modell</td></tr>
+<tr><td>microSD-Karte, mind. 16 GB</td><td>wird komplett gelöscht</td></tr>
+<tr><td>SD-Kartenleser am Laptop</td><td>falls der Laptop keinen hat</td></tr>
+<tr><td>Netzwerkkabel zum Router</td><td>WLAN geht auch, Kabel ist stabiler</td></tr>
+<tr><td>Laptop mit Windows oder Mac</td><td>für Imager und SSH</td></tr>
+<tr><td>USB-Stick (optional)</td><td>für die tägliche Sicherung</td></tr></table>
+
+<h2>Links</h2>
+<ul>
+<li>Raspberry Pi Imager: <a href="https://www.raspberrypi.com/software/">raspberrypi.com/software</a> (Windows: <a href="https://downloads.raspberrypi.com/imager/imager_latest.exe">imager_latest.exe</a>, Mac: <a href="https://downloads.raspberrypi.com/imager/imager_latest.dmg">imager_latest.dmg</a>)</li>
+<li>Maschinen-App auf GitHub: <a href="https://github.com/Fendt211/maschinen-app">github.com/Fendt211/maschinen-app</a></li>
+<li>Pushover (Nachrichten aufs Handy, optional): <a href="https://pushover.net">pushover.net</a></li>
+</ul>
+
+<h2>Schritt 1: SD-Karte vorbereiten</h2>
+<p>Der Raspberry Pi Imager spielt das Betriebssystem auf die Karte und richtet dabei gleich Benutzer, Netzwerk und SSH ein.</p>
+<ol>
+<li>Imager am Laptop installieren und starten, SD-Karte einstecken.</li>
+<li><b>Gerät:</b> das Pi-Modell auswählen.</li>
+<li><b>Betriebssystem:</b> „Raspberry Pi OS (other)“ → <b>Raspberry Pi OS Lite</b> (ohne Desktop). Beim Pi 2 die 32-Bit-Version, ab Pi 3 geht auch 64-Bit.</li>
+<li><b>SD-Karte:</b> die eingesteckte Karte auswählen.</li>
+<li>Bei der Frage nach Einstellungen auf <b>Einstellungen bearbeiten</b>:
+ <ul><li>Hostname: <code>maschinen</code></li>
+ <li>Benutzername: <code data-t="{user}"></code> und ein Passwort (gut merken, wird für SSH gebraucht)</li>
+ <li>WLAN nur eintragen, wenn kein Kabel benutzt wird</li>
+ <li>Zeitzone <code>Europe/Berlin</code>, Tastatur <code>de</code></li>
+ <li>Reiter <b>Dienste:</b> „SSH aktivieren“ mit Passwort-Anmeldung</li></ul></li>
+<li>Speichern, „Ja“ zum Schreiben, warten bis fertig.</li>
+<li>Karte in den Pi, Netzwerkkabel und Strom dran. Der erste Start dauert 2–3 Minuten.</li>
+</ol>
+
+<h2>Schritt 2: Vom Laptop mit dem Pi verbinden</h2>
+<p>SSH ist bei Windows 10/11 und am Mac schon eingebaut. Windows: <b>PowerShell</b> öffnen (Startmenü → „PowerShell“). Mac: <b>Terminal</b> öffnen.</p>
+<div data-b="Verbinden" data-c="ssh {user}@{ip}"></div>
+<p>Beim ersten Mal die Frage nach dem Fingerabdruck mit <code>yes</code> beantworten, dann das Passwort eingeben (beim Tippen sieht man nichts, das ist normal).</p>
+<p class="mut">Klappt es nicht: Die IP-Adresse des Pi steht in der FRITZ!Box unter <b>Heimnetz → Netzwerk</b>. Die oben ins Feld „Adresse des Pi“ eintragen.</p>
+
+<h2>Schritt 3: App installieren</h2>
+<p>Ein Befehl erledigt alles: Programme installieren, App von GitHub laden, Autostart und tägliche Sicherung um 7 Uhr einrichten.</p>
+<div data-b="Installieren (am Pi, eine Zeile)" data-c="curl -fsSL https://raw.githubusercontent.com/Fendt211/maschinen-app/main/install.sh | bash"></div>
+<ul>
+<li>Dauert 5–15 Minuten, je nach Pi und Internet.</li>
+<li>Steckt schon ein USB-Stick im Pi, fragt das Skript, ob er für die Sicherung benutzt werden soll: <code>j</code> + Enter.</li>
+<li>Am Ende steht <b>„FERTIG – die App läuft“</b>.</li>
+</ul>
+
+<h2>Schritt 4: Erster Start</h2>
+<div data-b="Im Browser öffnen (im Heimnetz)" data-c="http://{ip}:5000"></div>
+<ol>
+<li>Beim ersten Aufruf den <b>Admin</b> anlegen (Name und Passwort, mindestens 8 Zeichen).</li>
+<li>Unten auf der Startseite <b>Einstellungen</b> öffnen und den <b>Namen des Betriebs</b> eintragen.</li>
+<li>Unter <b>Benutzer</b> weitere Personen anlegen und Rechte vergeben (Löschen, Vorlagen, Drucken).</li>
+<li>Am iPhone: Seite in Safari öffnen → Teilen → <b>Zum Home-Bildschirm</b>. Dann startet die App wie eine normale App.</li>
+</ol>
+<p>Updates kommen über GitHub: Die App sucht jeden Tag selbst danach. Ist eins da, erscheint oben auf der Startseite ein gelber Hinweis, dann in den Einstellungen <b>Jetzt aktualisieren</b> tippen.</p>
+
+<h2>Optional: Sicherung und Nachrichten</h2>
+<p>Alles hier wird in der App unter <b>Einstellungen</b> mit einem Schalter eingeschaltet.</p>
+<ul>
+<li><b>USB-Sicherung:</b> Stick einstecken. Wurde er bei der Installation nicht eingerichtet, den Befehl aus Schritt 3 noch einmal ausführen, dann fragt das Skript nach dem Stick. Die App sichert jeden Morgen Datenbank und Fotos und behält 14 Tage. Zurückspielen geht unter Einstellungen → <b>Sicherung zurückspielen</b>.</li>
+<li><b>Pushover:</b> Konto auf <a href="https://pushover.net">pushover.net</a> anlegen, die App „Pushover“ aufs Handy laden, dort eine Anwendung erstellen. User-Key und API-Token in den Einstellungen eintragen.</li>
+<li><b>E-Mail:</b> Postausgangsserver, Port, Absender und Passwort vom Mail-Anbieter eintragen, dann „Test-Mail“.</li>
+</ul>
+
+<h2>FRITZ!Box: Zugriff von unterwegs</h2>
+<p>Damit die App auch außerhalb des eigenen WLANs läuft, braucht es ein MyFRITZ!-Konto und Freigaben für den Pi. Die Menünamen können je nach FRITZ!OS leicht abweichen.</p>
+<ol>
+<li><b>Feste Adresse für den Pi:</b> Heimnetz → Netzwerk → beim Pi auf den Stift → „Diesem Netzwerkgerät immer die gleiche IPv4-Adresse zuweisen“ anhaken → Übernehmen.</li>
+<li><b>MyFRITZ!-Konto:</b> Internet → MyFRITZ!-Konto → E-Mail-Adresse eintragen und die Bestätigungs-Mail anklicken. Danach steht dort die MyFRITZ!-Adresse. Die oben ins Feld eintragen.</li>
+<li><b>Gerät hinzufügen:</b> Internet → Freigaben → Portfreigaben → „Gerät für Freigaben hinzufügen“ → den Pi auswählen.</li>
+<li><b>Freigabe für die App:</b> beim Pi „Neue Freigabe“ → Portfreigabe → „Andere Anwendung“, Bezeichnung <code>Maschinen-App</code>, Protokoll <b>TCP</b>, Port an Gerät <b>5000</b> bis 5000, Port extern <b>5000</b>.</li>
+<li><b>Freigabe fürs Zertifikat:</b> genauso eine zweite Freigabe mit Port <b>80</b> (Bezeichnung z. B. <code>Zertifikat</code>, TCP, an Gerät 80, extern 80). Nicht „HTTPS“ auswählen.</li>
+<li>Bei beiden Freigaben „Freigabe aktiv“ anhaken und, falls angeboten, auch <b>IPv6</b> freigeben → OK → Übernehmen.</li>
+</ol>
+<div class="hinweis">Lädt die Seite auf einem Handy im Mobilfunk nicht, auf anderen Geräten aber schon, fehlt meist die IPv6-Freigabe. Dann bei beiden Freigaben IPv6 anhaken.</div>
+
+<h2>Zertifikat für https (Let's Encrypt)</h2>
+<p>Ohne Zertifikat gehen Passwörter unverschlüsselt durchs Internet und Browser zeigen eine Warnung. Das Zertifikat ist kostenlos und erneuert sich danach alle 90 Tage von selbst. Die Freigaben aus dem Abschnitt davor müssen vorher stehen.</p>
+<p>Am Pi über SSH (Schritt 2) diesen ganzen Block auf einmal einfügen. Certbot fragt einmal nach einer E-Mail-Adresse und den Bedingungen (<code>Y</code>). Am Ende steht „Successfully received certificate“.</p>
+<div data-b="Zertifikat holen und einrichten" data-c="sudo apt install -y certbot
+sudo certbot certonly --standalone --cert-name {host} -d {host}
+sudo tee /etc/letsencrypt/renewal-hooks/deploy/maschinen.sh >/dev/null <<'EOF'
+#!/bin/sh
+cp /etc/letsencrypt/live/{host}/fullchain.pem /home/{user}/maschinen/cert.pem
+cp /etc/letsencrypt/live/{host}/privkey.pem /home/{user}/maschinen/key.pem
+chown {user}: /home/{user}/maschinen/cert.pem /home/{user}/maschinen/key.pem
+systemctl restart maschinen
+EOF
+sudo chmod +x /etc/letsencrypt/renewal-hooks/deploy/maschinen.sh
+sudo /etc/letsencrypt/renewal-hooks/deploy/maschinen.sh"></div>
+<p>Danach in der App unter Einstellungen → <b>„Adresse der App“</b> diese Adresse eintragen und speichern. Damit ruft man die App auch von unterwegs auf:</p>
+<div data-b="Adresse der App" data-c="https://{host}:5000"></div>
+<p>Unter Einstellungen → <b>Zertifikat (https)</b> zeigt die App dann, ob das Zertifikat passt und bis wann es gilt.</p>
+<div data-b="Prüfen, ob die automatische Erneuerung klappt" data-c="sudo certbot renew --dry-run"></div>
+<p class="mut">Die Freigabe für Port 80 muss bleiben, sonst klappt die Erneuerung nicht. Auf Port 80 läuft am Pi sonst nichts, certbot öffnet ihn nur kurz zum Prüfen.</p>
+
+<h2>Nützliche Befehle</h2>
+<p>Alle am Pi über SSH eingeben.</p>
+<div data-b="Läuft die App?" data-c="systemctl status maschinen"></div>
+<div data-b="App neu starten" data-c="sudo systemctl restart maschinen"></div>
+<div data-b="Fehlermeldungen ansehen" data-c="journalctl -u maschinen -n 30"></div>
+<div data-b="IP-Adresse des Pi anzeigen" data-c="hostname -I"></div>
+<div data-b="Vorherige App-Version zurückholen" data-c="cp /home/{user}/maschinen/maschinen.py.vorher /home/{user}/maschinen/maschinen.py && sudo systemctl restart maschinen"></div>
+<div data-b="Pi neu starten" data-c="sudo reboot"></div>
+<div data-b="Pi ausschalten" data-c="sudo shutdown now"></div>
+<p>Die Daten liegen in <code data-t="/home/{user}/maschinen/maschinen.db"></code>, die Fotos in <code data-t="/home/{user}/maschinen/fotos"></code>.</p>
+</main>
+<script>
+{
+const $=id=>document.getElementById(id);
+const felder=['user','ip','host'];
+const platz={user:'BENUTZERNAME',ip:'IP-DES-PI',host:'ADRESSE'};
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function werte(){const w={};for(const f of felder){let v=$(f).value.trim();if(f==='host')v=v.replace(/^https?:\/\//i,'').replace(/[:/].*$/,'').toLowerCase();if(f==='ip')v=v.replace(/^https?:\/\//i,'').replace(/[:/].*$/,'');w[f]=v||platz[f]}return w}
+const fuell=(c,w)=>c.replace(/\{(user|ip|host)\}/g,(m,k)=>w[k]);
+const mark=(c,w)=>esc(c).replace(/\{(user|ip|host)\}/g,(m,k)=>'<span class="v">'+esc(w[k])+'</span>');
+const bloecke=[...document.querySelectorAll('[data-b]')];
+bloecke.forEach((d,i)=>{d.className='blk';d.innerHTML='<div class="kopf"><b>'+esc(d.dataset.b)+'</b><button type="button" data-i="'+i+'">Kopieren</button></div><pre></pre>'});
+const inline=[...document.querySelectorAll('[data-t]')];
+function zeig(){const w=werte();bloecke.forEach(d=>d.querySelector('pre').innerHTML=mark(d.dataset.c,w));inline.forEach(c=>c.innerHTML=mark(c.dataset.t,w));
+ try{localStorage.setItem('mapp-anleitung',JSON.stringify(Object.fromEntries(felder.map(f=>[f,$(f).value]))))}catch(e){}}
+try{const g=JSON.parse(localStorage.getItem('mapp-anleitung')||'{}');for(const f of felder)if(g[f])$(f).value=g[f]}catch(e){}
+$('f').addEventListener('input',zeig);$('f').addEventListener('submit',e=>e.preventDefault());
+document.addEventListener('click',e=>{const b=e.target.closest('button[data-i]');if(!b)return;const d=bloecke[b.dataset.i];const t=fuell(d.dataset.c,werte());
+ const ok=()=>{b.textContent='Kopiert';b.classList.add('ok');setTimeout(()=>{b.textContent='Kopieren';b.classList.remove('ok')},1500)};
+ const markier=()=>{const r=document.createRange();r.selectNodeContents(d.querySelector('pre'));const s=getSelection();s.removeAllRanges();s.addRange(r);b.textContent='Markiert – jetzt kopieren'};
+ try{navigator.clipboard.writeText(t).then(ok,markier)}catch(x){markier()}});
+zeig();
+}
+</script></body></html>
