@@ -6,7 +6,7 @@ import sqlite3, datetime, os, secrets, time
 from flask import Flask, request, redirect, render_template_string, g, abort, session, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
-VERSION = "2026.12.10-53"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
+VERSION = "2026.12.11-55"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -83,6 +83,7 @@ def init_db():
         c.execute("ALTER TABLE reparatur ADD COLUMN wechsel_id INT")
     # Standard-Zeilen einmalig für bestehende selbstfahrende Maschinen
     c.execute("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT)")
+    c.execute("CREATE TABLE IF NOT EXISTS login_fehler(ip TEXT, name TEXT, zeit REAL)")   # gegen Passwort-Raten
     if not c.execute("SELECT 1 FROM meta WHERE k='wechsel_init'").fetchone():
         for (mid,) in c.execute("SELECT id FROM maschine WHERE kategorie='selbst'").fetchall():
             for n in WECHSEL_STANDARD:
@@ -323,7 +324,16 @@ details.tick[open] .check{border-color:#1F7A4D;background:var(--gr-bg)}
   document.addEventListener('submit', function(){ try { sessionStorage.setItem(key, String(window.scrollY)); } catch (e) {} }, true);
   function zurueck(){
     var v = null; try { v = sessionStorage.getItem(key); sessionStorage.removeItem(key); } catch (e) {}
-    if (location.hash) { var z = document.querySelector(location.hash); if (z) z.scrollIntoView(); return; }
+    if (location.hash) { var z = null; try { z = document.querySelector(location.hash); } catch (e) {}
+      if (z) {
+        if (/^#[at]\\d+$/.test(location.hash)) {   /* von „Offene Arbeiten“/„Teile“ hierher gesprungen: hinscrollen und kurz grün umrahmen */
+          for (var d = z.parentElement; d; d = d.parentElement) if (d.tagName === 'DETAILS') d.open = true;
+          z.scrollIntoView({block: 'center'});
+          var ziel = z.tagName === 'DETAILS' ? (z.querySelector('summary') || z) : z;
+          ziel.style.transition = 'box-shadow .4s, background-color .4s'; ziel.style.boxShadow = '0 0 0 3px #1F7A4D'; ziel.style.borderRadius = '12px';
+          setTimeout(function(){ ziel.style.boxShadow = ''; }, 2200);
+        } else z.scrollIntoView();
+        return; } }
     if (v !== null) window.scrollTo(0, parseInt(v, 10) || 0);
   }
   if (document.readyState === 'complete') zurueck(); else addEventListener('load', zurueck);
@@ -596,8 +606,8 @@ def anmelden(u):
     session["uid"], session["name"] = u["id"], u["name"]
 
 def pw_pruefen(pw, pw2):
-    if len(pw) < 6:
-        return "Bitte mindestens 6 Zeichen."
+    if len(pw) < 8:
+        return "Bitte mindestens 8 Zeichen."
     if pw != pw2:
         return "Die Passwörter sind nicht gleich."
     return None
@@ -611,6 +621,16 @@ def anmeldung_pruefen():
         session.clear()
         return redirect("/login")
     session["name"] = g.user["name"]
+
+@app.after_request
+def sicherheits_kopfzeilen(r):
+    """Schutz gegen Einbetten in fremde Seiten, falsch erkannte Dateitypen und Weitergabe von Adressen."""
+    r.headers.setdefault("X-Frame-Options", "DENY")
+    r.headers.setdefault("X-Content-Type-Options", "nosniff")
+    r.headers.setdefault("Referrer-Policy", "same-origin")
+    if HTTPS:
+        r.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+    return r
 
 # ---------- App-Symbol für den Homescreen (Traktor auf Grün) ----------
 import base64
@@ -691,10 +711,23 @@ def login():
                 anmelden(db().execute("SELECT * FROM benutzer WHERE name=?", (name,)).fetchone())
                 return redirect("/")
         else:
+            ip, jetzt = request.remote_addr or "?", time.time()
+            db().execute("DELETE FROM login_fehler WHERE zeit < ?", (jetzt - 900,))
+            n_ip = db().execute("SELECT COUNT(*) FROM login_fehler WHERE ip=?", (ip,)).fetchone()[0]
+            n_name = db().execute("SELECT COUNT(*) FROM login_fehler WHERE name=?", (name.lower(),)).fetchone()[0]
+            if n_ip >= 10 or n_name >= 5:   # zu viele Fehlversuche in 15 Minuten -> gesperrt
+                db().commit()
+                time.sleep(1.5)
+                fehler = "Zu viele Fehlversuche. Bitte 15 Minuten warten."
+                return page(LOGIN, neu=neu, fehler=fehler, name=name)
             u = db().execute("SELECT * FROM benutzer WHERE name=?", (name,)).fetchone()
             if u and check_password_hash(u["pw_hash"], pw):
+                db().execute("DELETE FROM login_fehler WHERE name=?", (name.lower(),))
+                db().commit()
                 anmelden(u)
                 return redirect("/")
+            db().execute("INSERT INTO login_fehler(ip,name,zeit) VALUES(?,?,?)", (ip, name.lower(), jetzt))
+            db().commit()
             time.sleep(1.5)                 # bremst Passwort-Raten
             fehler = "Name oder Passwort falsch."
     return page(LOGIN, neu=neu, fehler=fehler, name=name)
@@ -966,10 +999,10 @@ def index():
   </div>
   {% endif %}{% endfor %}
   {% if treffer_arb %}<div class="list"><div class="label">Arbeiten mit „{{q}}“ ({{treffer_arb|length}})</div>
-    {% for r in treffer_arb %}<a class="card" href="/m/{{r.maschine_id}}"><div class="grow"><div class="t" style="font-size:15px">{{r.beschreibung}}</div>
+    {% for r in treffer_arb %}<a class="card" href="/m/{{r.maschine_id}}{% if not r.erledigt %}#a{{r.id}}{% endif %}"><div class="grow"><div class="t" style="font-size:15px">{{r.beschreibung}}</div>
       <div class="s">{{r.mname}} · {% if r.erledigt %}erledigt {{r.datum|datum}}{% else %}offen{% endif %}</div></div></a>{% endfor %}</div>{% endif %}
   {% if treffer_teil %}<div class="list"><div class="label">Teile mit „{{q}}“ ({{treffer_teil|length}})</div>
-    {% for t in treffer_teil %}<a class="card" href="/m/{{t.maschine_id}}"><div class="grow"><div class="t" style="font-size:15px">{{t.name}}</div>
+    {% for t in treffer_teil %}<a class="card" href="/m/{{t.maschine_id}}#t{{t.id}}"><div class="grow"><div class="t" style="font-size:15px">{{t.name}}</div>
       <div class="s">{{t.mname}}{% if t.nummer %} · Nr. {{t.nummer}}{% endif %}{% if t.lieferant %} · {{t.lieferant}}{% endif %}</div></div>
       <span class="badge {{t.status}}">{{t.status}}</span></a>{% endfor %}</div>{% endif %}
   {% if q and not rows and not treffer_arb and not treffer_teil %}<p>Nichts gefunden zu „{{q}}“.</p>
@@ -1634,7 +1667,7 @@ def maschine(mid):
 
 Teile:{% for t in teile_je.get(a.id) %}
 – {{t.name}}{% if t.nummer %}, Nr. {{t.nummer}}{% endif %} ({{t.status}}){% endfor %}{% endif %}{% endset %}
-      <details class="tick"><summary class="row">
+      <details class="tick" id="a{{a.id}}"><summary class="row">
         {% set tl = teile_je.get(a.id, []) %}{% set fehlt = tl|rejectattr('status','equalto','erhalten')|list|length %}
         <span class="check" aria-label="Erledigt"></span><span class="grow" style="font-size:15px">{{a.beschreibung}}{% if a.von %}<span class="s" style="display:block">eingetragen von {{a.von}}</span>{% endif %}
           {% if tl %}<span class="badge {{ 'benötigt' if fehlt else 'erhalten' }}" style="display:inline-block;margin-top:4px;font-size:12px;padding:2px 8px">{{ 'wartet auf Teile (' ~ fehlt ~ ' von ' ~ tl|length ~ ')' if fehlt else 'alle Teile da' }}</span>{% endif %}</span><span class="aktionen" style="display:flex;align-items:center;gap:2px;flex:none;align-self:flex-start"><input type="file" accept="image/*" class="fotoinput" data-rid="{{a.id}}" style="display:none"><button type="button" class="ak-foto" title="Foto hinzufügen" aria-label="Foto hinzufügen" style="display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;font-size:15px;line-height:1;background:none;border:0;padding:0;cursor:pointer;color:var(--muted)">📷</button>{% if ziele %}<button type="button" class="ak-intern" title="An einen Benutzer der App senden" aria-label="An Benutzer senden" style="display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;font-size:15px;line-height:1;background:none;border:0;padding:0;cursor:pointer;color:var(--muted)">✉️</button>{% endif %}<button type="button" class="ak-teilen" data-text="{{ st }}" title="Extern teilen (WhatsApp, Mail …)" aria-label="Arbeit extern teilen" style="display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;font-size:15px;line-height:1;background:none;border:0;padding:0;cursor:pointer;color:var(--muted)"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M8 7l4-4 4 4"/><path d="M5 11v8a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-8"/></svg></button></span></summary>
@@ -1690,7 +1723,7 @@ Teile:{% for t in teile_je.get(a.id) %}
   <div class="list">
     <h2>Teile</h2>
     {% for t in teile %}
-    <div class="card">
+    <div class="card" id="t{{t.id}}">
       <div class="grow">
         <div class="t" style="font-size:15px">{{t.name}}</div>
         <div class="s">{% if t.nummer %}Nr. {{t.nummer}}{% endif %}{% if t.nummer and t.lieferant %} · {% endif %}{{t.lieferant}}</div>
@@ -1975,7 +2008,7 @@ def teile():
   <div class="list">
     <div class="row"><span class="badge {{st}}" style="padding:4px 6px"> </span><h2>{{titel}} ({{liste|length}})</h2></div>
     {% for t in liste %}
-    <a class="card" href="/m/{{t.mid}}"><div class="grow">
+    <a class="card" href="/m/{{t.mid}}#t{{t.id}}"><div class="grow">
       <div class="t" style="font-size:15px">{{t.name}}</div>
       <div class="s">{{t.mname}}{% if t.fuer %} · für: {{t.fuer}}{% endif %}{% if t.lieferant %} · {{t.lieferant}}{% endif %}</div></div></a>
     {% else %}<p class="s">Nichts.</p>{% endfor %}
@@ -2135,7 +2168,7 @@ Teile:{% for t in teile_je.get(r.id) %}
         <div style="display:flex"><button type="button" class="w-mehr" aria-label="Mehr" style="width:76px;border:0;background:#8E8E93;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:12px;cursor:pointer"><span style="font-size:22px;line-height:18px">•••</span>Mehr</button>
           <button type="button" class="w-ok" aria-label="Erledigt" style="width:76px;border:0;background:#1F7A4D;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:12px;cursor:pointer"><span style="font-size:24px;line-height:20px">✓</span>Erledigt</button></div>
       </div>
-      <a class="card" href="/m/{{ r.mid }}" style="position:relative;margin:0;transition:transform .25s;touch-action:pan-y"><div class="grow">
+      <a class="card" href="/m/{{ r.mid }}#a{{ r.id }}" style="position:relative;margin:0;transition:transform .25s;touch-action:pan-y"><div class="grow">
       <div class="t" style="font-size:15px">{{ r.beschreibung }}</div>
       <div class="s">{% if r.datum %}seit {{ r.datum|datum }}{% endif %}{% if r.von %} · {{ r.von }}{% endif %}{% if r.p_alle %} · {{ r.p_fertig }}/{{ r.p_alle }} erledigt{% endif %}</div>
       {% if r.t_fehlt %}<span class="badge benötigt" style="display:inline-block;margin-top:4px;font-size:12px;padding:2px 8px">wartet auf {{ r.t_fehlt }} {{ 'Teil' if r.t_fehlt == 1 else 'Teile' }}</span>{% endif %}
@@ -2869,8 +2902,8 @@ def update_holen():
     """Lädt die neue maschinen.py. Gibt (Inhalt, Version) zurück oder wirft einen Fehler mit Text."""
     import urllib.request, re
     u = update_url()
-    if not u.startswith("https://"):
-        raise ValueError("Keine Update-Adresse eingetragen (muss mit https:// beginnen).")
+    if not u.startswith("https://raw.githubusercontent.com/"):
+        raise ValueError("Updates kommen nur von GitHub (Adresse muss mit https://raw.githubusercontent.com/ beginnen).")
     with urllib.request.urlopen(urllib.request.Request(u, headers={"Cache-Control": "no-cache"}), timeout=30) as r:
         daten = r.read()
     text = daten.decode("utf-8")
@@ -2899,6 +2932,88 @@ def update_einspielen():
     except Exception:
         pass
     return version, False
+
+# ---------- Zertifikat (https) ----------
+def app_host():
+    """Rechnername aus „Adresse der App“, z. B. abcd.myfritz.net – None, wenn keiner eingetragen oder ungültig."""
+    import re
+    from urllib.parse import urlsplit
+    u = (meta_get("app_url") or "").strip()
+    if not u:
+        return None
+    if "://" not in u:
+        u = "https://" + u
+    try:
+        h = (urlsplit(u).hostname or "").lower()
+    except ValueError:
+        return None
+    if not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+", h) or re.fullmatch(r"[0-9.]+", h):
+        return None
+    return h
+
+def zert_info():
+    """Was steckt im cert.pem? Liest es mit openssl aus."""
+    import subprocess, re
+    if not os.path.exists(CERT):
+        return None
+    try:
+        out = subprocess.run(["openssl", "x509", "-in", CERT, "-noout", "-subject", "-issuer", "-enddate", "-ext", "subjectAltName"],
+                             capture_output=True, text=True, timeout=10).stdout
+    except Exception:
+        return {"fehler": True}
+    namen = [n.lower() for n in re.findall(r"DNS:([^,\s]+)", out)]
+    m = re.search(r"subject=.*?CN\s*=\s*([^,\n/]+)", out)
+    if m and not namen:
+        namen.append(m.group(1).strip().lower())
+    aussteller = re.search(r"issuer=(.*)", out)
+    aussteller = aussteller.group(1).strip() if aussteller else ""
+    bis = None
+    m = re.search(r"notAfter=(.*)", out)
+    if m:
+        try:
+            bis = datetime.datetime.strptime(m.group(1).strip().replace("  ", " "), "%b %d %H:%M:%S %Y %Z").date()
+        except ValueError:
+            pass
+    return {"namen": namen, "le": "Let's Encrypt" in aussteller, "aussteller": aussteller, "bis": bis,
+            "eigen": aussteller.split("=")[-1].strip() == (namen[0] if namen else "")}
+
+def zert_befehle(host):
+    import pwd
+    try:
+        nutzer = pwd.getpwuid(os.stat(HIER).st_uid).pw_name
+    except Exception:
+        nutzer = os.environ.get("USER", "pi")
+    hook = "/etc/letsencrypt/renewal-hooks/deploy/maschinen.sh"
+    return (f"sudo apt install -y certbot\n"
+            f"sudo certbot certonly --standalone --cert-name {host} -d {host}\n"
+            f"sudo tee {hook} >/dev/null <<'EOF'\n"
+            f"#!/bin/sh\n"
+            f"cp /etc/letsencrypt/live/{host}/fullchain.pem {HIER}/cert.pem\n"
+            f"cp /etc/letsencrypt/live/{host}/privkey.pem {HIER}/key.pem\n"
+            f"chown {nutzer}: {HIER}/cert.pem {HIER}/key.pem\n"
+            f"systemctl restart maschinen\n"
+            f"EOF\n"
+            f"sudo chmod +x {hook}\n"
+            f"sudo {hook}\n")
+
+@app.route("/zertifikat.txt")
+def zertifikat_txt():
+    if not g.user["admin"]:
+        abort(403)
+    host = app_host()
+    if not host:
+        abort(404)
+    text = (f"Zertifikat für https://{host}:5000 einrichten\n"
+            f"================================================\n\n"
+            f"Vorher in der FRITZ!Box: Portfreigabe für dieses Gerät, Port 80 (TCP, an Gerät 80, extern 80).\n"
+            f"Dann per SSH auf dem Rechner der App diese Befehle eingeben (alles auf einmal einfügen geht):\n\n"
+            + zert_befehle(host) +
+            f"\nCertbot fragt beim ersten Mal nach einer E-Mail-Adresse und den Bedingungen (Y).\n"
+            f"Danach läuft die App über https://{host}:5000 und das Zertifikat erneuert sich alle 90 Tage selbst.\n"
+            f"Die Freigabe für Port 80 muss dafür bleiben.\n")
+    from flask import Response
+    return Response(text, mimetype="text/plain; charset=utf-8",
+                    headers={"Content-Disposition": "attachment; filename=zertifikat-einrichten.txt"})
 
 @app.route("/einstellungen", methods=["GET", "POST"])
 def einstellungen():
@@ -3057,6 +3172,28 @@ def einstellungen():
     <button class="btn" style="margin-top:6px">Speichern</button>
     {{ hinweis('speichern') }}
   </form>
+  <div class="box" id="zertifikat" style="display:flex;flex-direction:column;gap:10px">
+    <h2>Zertifikat (https)</h2>
+    {% if z is none %}<div class="hint warn">Kein Zertifikat – die App läuft ohne Verschlüsselung (http).</div>
+    {% elif z.fehler %}<div class="muted">Zertifikat vorhanden, konnte aber nicht gelesen werden.</div>
+    {% else %}
+      {% if z.le and (not zhost or zhost in z.namen) and z.bis and z.bis > heute %}<div class="hint ok">Zertifikat in Ordnung: Let's Encrypt für {{ z.namen|join(', ') }}, gültig bis {{ z.bis.strftime('%d.%m.%Y') }}.</div>
+      {% else %}<div class="hint warn">
+        {% if not z.le %}Das Zertifikat ist nicht von Let's Encrypt{% if z.eigen %} (selbst erstellt){% endif %} – Browser und Handy zeigen deshalb eine Warnung.
+        {% elif zhost and zhost not in z.namen %}Das Zertifikat gilt für {{ z.namen|join(', ') }}, nicht für {{ zhost }} – deshalb kommt eine Warnung. Entweder die Adresse oben anpassen oder das Zertifikat neu holen.
+        {% elif z.bis and z.bis <= heute %}Das Zertifikat ist am {{ z.bis.strftime('%d.%m.%Y') }} abgelaufen.{% endif %}
+      </div>{% endif %}
+    {% endif %}
+    {% if zhost %}
+      <div class="muted">So bekommt die App ein Zertifikat für <b>{{ zhost }}</b>: In der FRITZ!Box eine Portfreigabe für Port 80 (TCP) auf dieses Gerät anlegen, dann per SSH diese Befehle eingeben. Die Adresse ist schon eingesetzt.</div>
+      <pre id="zbef" style="white-space:pre-wrap;word-break:break-all;font-size:12px;background:var(--eingabe);padding:10px;border-radius:8px;margin:0">{{ zbefehle }}</pre>
+      <div class="row" style="gap:8px">
+        <button type="button" class="btn dark grow" onclick="var t=document.getElementById('zbef').textContent;(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(function(){alert('Befehle kopiert')},function(){alert('Bitte den Text markieren und kopieren')})">Befehle kopieren</button>
+        <a class="btn dark grow" href="/zertifikat.txt" style="text-align:center">Als Datei</a>
+      </div>
+      <div class="muted">Lädt die Seite am Handy im Mobilfunk nicht, am PC aber schon: In der FRITZ!Box bei beiden Portfreigaben (5000 und 80) „IPv6“ mit freigeben und als Adresse die MyFRITZ!-Adresse des Geräts nehmen (steht unter Internet → Freigaben beim Gerät, mit dem Gerätenamen vorne).</div>
+    {% else %}<div class="muted">Trag oben unter „Adresse der App“ deine MyFRITZ!-Adresse oder Domain ein und speichere – dann stehen hier die fertigen Befehle für das Zertifikat.</div>{% endif %}
+  </div>
   <form class="box" id="updates" method="post" style="display:flex;flex-direction:column;gap:10px"><input type="hidden" name="art" value="update_suchen">
     <h2>Updates</h2>
     <div class="muted">Installiert: Version {{ version_de(version) }}{% if v.auto_update %} · sucht jeden Tag selbst nach Updates{% endif %}</div>
@@ -3085,7 +3222,7 @@ def einstellungen():
     c.addEventListener('change', function(){ document.getElementById('teil-' + c.dataset.teil).hidden = !c.checked; });
   });
   </script>
-</main>""", meldung=meldung, sicherungen=sicherungen_liste(), version=VERSION, version_de=version_de, version_zahl=version_zahl, v=dict({k: meta_get(k) for k in ("betrieb", "update_url", "update_neu", "po_user", "po_token", "backup_pfad", "app_url", "backup_status",
+</main>""", meldung=meldung, z=zert_info(), zhost=app_host(), zbefehle=(zert_befehle(app_host()) if app_host() else ""), heute=datetime.date.today(), sicherungen=sicherungen_liste(), version=VERSION, version_de=version_de, version_zahl=version_zahl, v=dict({k: meta_get(k) for k in ("betrieb", "update_url", "update_neu", "po_user", "po_token", "backup_pfad", "app_url", "backup_status",
                                          "mail_server", "mail_port", "mail_user", "mail_von", "mail_an")},
                      mail_pw_da=bool(meta_get("mail_pw")), po_wann=rhythmus("po"), mail_wann=rhythmus("mail"),
                      po_aktiv=aktiv("po"), mail_aktiv=aktiv("mail"), usb_aktiv=aktiv("usb"),
