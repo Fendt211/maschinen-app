@@ -6,7 +6,7 @@ import sqlite3, datetime, os, secrets, time
 from flask import Flask, request, redirect, render_template_string, g, abort, session, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 
-VERSION = "2026.12.11-55"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
+VERSION = "2026.12.11-58"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -1539,7 +1539,7 @@ def maschine(mid):
                                  (mid,)).fetchall()
     teile = db().execute("""SELECT t.*, r.beschreibung AS fuer FROM teil t LEFT JOIN reparatur r ON r.id=t.rep_id
         WHERE t.maschine_id=?
-        ORDER BY CASE t.status WHEN 'benötigt' THEN 0 WHEN 'bestellt' THEN 1 ELSE 2 END, t.name""", (mid,)).fetchall()
+        ORDER BY t.id""", (mid,)).fetchall()   # feste Reihenfolge (wie eingetragen) – Status ändern verschiebt nichts
     teile_je = {}
     for t in teile:
         if t["rep_id"]:
@@ -1685,8 +1685,7 @@ Teile:{% for t in teile_je.get(a.id) %}
       </details>
       {% if tl %}<div class="punkte">
         {% for t in tl %}<div class="row" style="gap:8px"><span class="grow" style="font-size:14px">🔧 {{t.name}}{% if t.nummer %} <span class="s">Nr. {{t.nummer}}</span>{% endif %}</span>
-          <form method="post"><input type="hidden" name="art" value="status"><input type="hidden" name="tid" value="{{t.id}}">
-          <button class="badge {{t.status}}" style="height:30px;min-width:84px;cursor:pointer" title="Status weiterschalten">{{t.status}}</button></form></div>{% endfor %}
+          <a class="badge {{t.status}}" href="#t{{t.id}}" style="height:30px;min-width:84px;display:inline-flex;align-items:center;justify-content:center;text-decoration:none" title="Status unten bei „Teile“ ändern">{{t.status}}</a></div>{% endfor %}
       </div>{% endif %}
       {{ fotoreihe(a.id, false) }}
       {% set pl = punkte.get(a.id, []) %}{% if pl %}
@@ -1956,14 +1955,25 @@ def vorlagen():
     vorauswahl = db().execute("SELECT * FROM vorlage ORDER BY name").fetchall()
     return page(VORLAGEN, liste=liste, vorauswahl=vorauswahl, ok=ok)
 
+@app.route("/teil/<int:tid>/status", methods=["POST"])
+def teil_status(tid):
+    """Status eines Teils weiterschalten (benötigt → bestellt → erhalten) – von der Teile-Übersicht aus, ohne Neuladen."""
+    if request.headers.get("X-Requested-With") != "fetch":
+        abort(400)
+    alt = db().execute("SELECT status FROM teil WHERE id=?", (tid,)).fetchone() or abort(404)
+    neu = STATUS[(STATUS.index(alt["status"]) + 1) % 3] if alt["status"] in STATUS else STATUS[0]
+    db().execute("UPDATE teil SET status=? WHERE id=?", (neu, tid))
+    db().commit()
+    return jsonify(status=neu)
+
 @app.route("/teile")
 def teile():
-    rows = db().execute("""SELECT t.*, m.name AS mname, m.id AS mid, r.beschreibung AS fuer FROM teil t
+    rows = db().execute("""SELECT t.*, m.name AS mname, m.id AS mid, m.kennzeichen AS mkz, r.beschreibung AS fuer FROM teil t
         JOIN maschine m ON m.id=t.maschine_id LEFT JOIN reparatur r ON r.id=t.rep_id
         WHERE t.status!='erhalten' ORDER BY m.name, t.name""").fetchall()
     gruppen = [("Benötigt – noch bestellen", "benötigt", [t for t in rows if t["status"] == "benötigt"]),
                ("Bestellt – kommt noch", "bestellt", [t for t in rows if t["status"] == "bestellt"])]
-    bestell = [{"maschine": t["mname"], "name": t["name"], "nummer": t["nummer"] or "", "lieferant": (t["lieferant"] or "").strip()}
+    bestell = [{"maschine": t["mname"] + (" (" + t["mkz"] + ")" if t["mkz"] else ""), "name": t["name"], "nummer": t["nummer"] or "", "lieferant": (t["lieferant"] or "").strip()}
                for t in rows if t["status"] == "benötigt"]
     lieferanten = sorted({b["lieferant"] for b in bestell})
     return page("""
@@ -2008,12 +2018,26 @@ def teile():
   <div class="list">
     <div class="row"><span class="badge {{st}}" style="padding:4px 6px"> </span><h2>{{titel}} ({{liste|length}})</h2></div>
     {% for t in liste %}
-    <a class="card" href="/m/{{t.mid}}#t{{t.id}}"><div class="grow">
+    <div class="card" style="align-items:center"><a class="grow" href="/m/{{t.mid}}#t{{t.id}}" style="text-decoration:none;color:inherit">
+      <div class="s" style="font-weight:700;color:var(--fg)">{{t.mname}}{% if t.mkz %} · {{t.mkz}}{% endif %}</div>
       <div class="t" style="font-size:15px">{{t.name}}</div>
-      <div class="s">{{t.mname}}{% if t.fuer %} · für: {{t.fuer}}{% endif %}{% if t.lieferant %} · {{t.lieferant}}{% endif %}</div></div></a>
+      <div class="s">{% if t.nummer %}Nr. {{t.nummer}}{% endif %}{% if t.fuer %}{{ ' · ' if t.nummer }}für: {{t.fuer}}{% endif %}{% if t.lieferant %}{{ ' · ' if t.nummer or t.fuer }}{{t.lieferant}}{% endif %}</div></a>
+      <button type="button" class="badge {{t.status}} st-knopf" data-tid="{{t.id}}" style="height:34px;min-width:90px;cursor:pointer;flex:none" title="Status weiterschalten">{{t.status}}</button></div>
     {% else %}<p class="s">Nichts.</p>{% endfor %}
   </div>
   {% endfor %}
+<script>
+document.querySelectorAll('.st-knopf').forEach(function(b){
+  b.addEventListener('click', function(){
+    b.disabled = true;
+    fetch('/teil/' + b.dataset.tid + '/status', {method: 'POST', headers: {'X-Requested-With': 'fetch'}})
+      .then(function(r){ return r.ok ? r.json() : Promise.reject(); })
+      .then(function(d){ b.className = 'badge ' + d.status + ' st-knopf'; b.textContent = d.status; })
+      .catch(function(){ alert('Status konnte nicht geändert werden.'); })
+      .then(function(){ b.disabled = false; });
+  });
+});
+</script>
 </main>{{ SENDEN_JS|safe }}""", gruppen=gruppen, bestell=bestell, lieferanten=lieferanten, ziele=senden_ziele())
 
 
