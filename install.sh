@@ -29,7 +29,10 @@ fi
 
 echo "[1/5] Programme installieren (dauert ein paar Minuten) ..."
 sudo apt-get update -qq
-sudo apt-get install -y -qq python3-flask gunicorn sqlite3 curl >/dev/null
+sudo apt-get install -y -qq python3-flask gunicorn sqlite3 curl openssl >/dev/null
+# Argon2 für Passwörter und automatische Sicherheitsupdates des Systems
+sudo apt-get install -y -qq python3-argon2 unattended-upgrades >/dev/null || echo "   Hinweis: python3-argon2/unattended-upgrades nicht installiert (App nutzt dann scrypt)."
+printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' | sudo tee /etc/apt/apt.conf.d/20auto-upgrades >/dev/null
 
 echo "[2/5] App kopieren ..."
 mkdir -p "$ZIEL"
@@ -40,7 +43,17 @@ elif [ -n "$QUELLE" ]; then
   curl -fsSL "$QUELLE/maschinen.py" -o "$ZIEL/maschinen.py"
   python3 -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$ZIEL/maschinen.py" || { echo "FEHLER: Download ist keine gültige App."; exit 1; }
 fi
+# Geheimer Schlüssel für die Anmeldung als Umgebungsvariable (Datei nur für den App-Benutzer lesbar)
+if [ ! -f "$ZIEL/.env" ]; then
+  umask 077
+  echo "MASCHINEN_SECRET_KEY=$(openssl rand -hex 32)" > "$ZIEL/.env"
+  echo "# MASCHINEN_PUSHOVER_TOKEN=..." >> "$ZIEL/.env"
+  echo "# MASCHINEN_MAIL_PASSWORT=..." >> "$ZIEL/.env"
+  umask 022
+fi
 chown -R "$BENUTZER":"$BENUTZER" "$ZIEL"
+chmod 700 "$ZIEL"
+chmod 600 "$ZIEL/.env"
 
 echo "[3/5] Autostart einrichten ..."
 # Mit Zertifikat (cert.pem/key.pem im App-Ordner) läuft die App über https, sonst über http.
@@ -52,6 +65,14 @@ After=network-online.target
 [Service]
 User=$BENUTZER
 WorkingDirectory=$ZIEL
+EnvironmentFile=-$ZIEL/.env
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
 ExecStart=/bin/sh -c 'if [ -f cert.pem ] && [ -f key.pem ]; then exec /usr/bin/gunicorn --certfile cert.pem --keyfile key.pem -w 2 --threads 4 -b 0.0.0.0:5000 maschinen:app; else exec /usr/bin/gunicorn -w 2 --threads 4 -b 0.0.0.0:5000 maschinen:app; fi'
 Restart=always
 
@@ -67,6 +88,11 @@ Description=Maschinen-App: Sicherung und Erinnerungen
 Type=oneshot
 User=$BENUTZER
 WorkingDirectory=$ZIEL
+EnvironmentFile=-$ZIEL/.env
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
 ExecStart=/usr/bin/python3 $ZIEL/maschinen.py --taeglich
 EOF
 sudo tee /etc/systemd/system/maschinen-taeglich.timer >/dev/null <<EOF
@@ -96,6 +122,7 @@ fi
 
 sudo systemctl daemon-reload
 sudo systemctl enable --now maschinen.service maschinen-taeglich.timer >/dev/null
+sudo systemctl restart maschinen.service
 sleep 3
 
 # Update-Adresse gleich in der App hinterlegen (Einstellungen -> Updates)

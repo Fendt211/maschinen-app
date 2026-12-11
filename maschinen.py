@@ -5,11 +5,62 @@
 import sqlite3, datetime, os, secrets, time
 from flask import Flask, request, redirect, render_template_string, g, abort, session, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
+import ipaddress, re as _re, threading
+from collections import deque
 
-VERSION = "2026.12.11-59"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
+# Passwörter: Argon2id (python3-argon2), sonst scrypt – beides bewährte, langsame Hash-Verfahren.
+try:
+    from argon2 import PasswordHasher as _Argon2
+    _ARGON2 = _Argon2()
+except Exception:
+    _ARGON2 = None
+
+def pw_hash(pw):
+    if _ARGON2:
+        return _ARGON2.hash(pw)
+    try:
+        return generate_password_hash(pw, method="scrypt")
+    except Exception:
+        return generate_password_hash(pw, method="pbkdf2:sha256:600000")
+
+def pw_ok(gespeichert, pw):
+    """Prüft ein Passwort gegen den gespeicherten Hash (Argon2, scrypt oder ältere pbkdf2-Hashes)."""
+    if not gespeichert or not pw:
+        return False
+    if gespeichert.startswith("$argon2"):
+        if not _ARGON2:
+            return False
+        try:
+            return _ARGON2.verify(gespeichert, pw)
+        except Exception:
+            return False
+    try:
+        return check_password_hash(gespeichert, pw)
+    except Exception:
+        return False
+
+def pw_veraltet(gespeichert):
+    """Alter/schwacher Hash? Dann beim nächsten Anmelden neu berechnen."""
+    if _ARGON2:
+        try:
+            return not gespeichert.startswith("$argon2") or _ARGON2.check_needs_rehash(gespeichert)
+        except Exception:
+            return True
+    if gespeichert.startswith(("scrypt:", "$argon2")):
+        return False
+    if gespeichert.startswith("pbkdf2:"):
+        try:
+            return int(gespeichert.split("$")[0].split(":")[2]) < 600000
+        except Exception:
+            return True
+    return True
+
+VERSION = "2026.12.11-60"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
+app.config["DEBUG"] = False                 # nie mit Debug-Modus laufen (keine Fehlerdetails nach außen)
+app.config["PROPAGATE_EXCEPTIONS"] = False
 app.config["MAX_CONTENT_LENGTH"] = 15 * 1024 * 1024     # Fotos (werden im Handy schon verkleinert)
 DB = os.path.join(HIER, "maschinen.db")
 CERT, KEY = os.path.join(HIER, "cert.pem"), os.path.join(HIER, "key.pem")
@@ -138,6 +189,8 @@ def init_db():
         c.execute("ALTER TABLE benutzer ADD COLUMN mail TEXT")       # eigene Mailadresse (optional)
     if "drucken" not in [r[1] for r in c.execute("PRAGMA table_info(benutzer)")]:
         c.execute("ALTER TABLE benutzer ADD COLUMN drucken INT DEFAULT 1")    # darf Arbeitsliste drucken (Standard: ja)
+    if "sitzung" not in [r[1] for r in c.execute("PRAGMA table_info(benutzer)")]:
+        c.execute("ALTER TABLE benutzer ADD COLUMN sitzung INT DEFAULT 0")    # hochzählen = alle Anmeldungen ungültig
     if "vorlagen" not in [r[1] for r in c.execute("PRAGMA table_info(benutzer)")]:
         c.execute("ALTER TABLE benutzer ADD COLUMN vorlagen INT DEFAULT 0")   # darf Vorauswahl & Checklisten pflegen
     for tab, spalten in (("reparatur", ("von", "erledigt_von")), ("teil", ("von", "status_von")), ("stunden", ("von",))):
@@ -160,6 +213,14 @@ def init_db():
         c.execute("INSERT INTO meta VALUES('batterie','1')")
     c.commit()
     c.close()
+    # Nur der App-Benutzer darf Datenbank, Fotos und Sicherungen lesen
+    for pfad, modus in ((DB, 0o600), (os.path.join(HIER, "fotos"), 0o700), (os.path.join(HIER, "sicherungen"), 0o700),
+                        (os.path.join(HIER, "key.pem"), 0o600), (os.path.join(HIER, ".env"), 0o600)):
+        try:
+            if os.path.exists(pfad):
+                os.chmod(pfad, modus)
+        except OSError:
+            pass
 
 
 # ---------- Aussehen ----------
@@ -634,12 +695,19 @@ def punkte_liste(text):
 def benutzer_aktuell():
     if not session.get("uid"):
         return None
-    return db().execute("SELECT * FROM benutzer WHERE id=?", (session["uid"],)).fetchone()
+    u = db().execute("SELECT * FROM benutzer WHERE id=?", (session["uid"],)).fetchone()
+    if not u or session.get("sv", 0) != (u["sitzung"] or 0):    # Passwort geändert -> alte Anmeldungen ungültig
+        return None
+    return u
 
 def anmelden(u):
     session.clear()
-    session.permanent = True            # Handy bleibt ein Jahr angemeldet
-    session["uid"], session["name"] = u["id"], u["name"]
+    session.permanent = True            # Handy bleibt angemeldet (bis Passwortwechsel oder Abmelden)
+    session["uid"], session["name"], session["sv"] = u["id"], u["name"], u["sitzung"] or 0
+
+def sitzungen_beenden(uid):
+    """Meldet den Benutzer auf allen Geräten ab (z. B. nach Passwortwechsel)."""
+    db().execute("UPDATE benutzer SET sitzung = COALESCE(sitzung,0) + 1 WHERE id=?", (uid,))
 
 def pw_pruefen(pw, pw2):
     if len(pw) < 8:
@@ -647,6 +715,89 @@ def pw_pruefen(pw, pw2):
     if pw != pw2:
         return "Die Passwörter sind nicht gleich."
     return None
+
+def ip_privat(ip):
+    try:
+        a = ipaddress.ip_address(ip)
+        if getattr(a, "ipv4_mapped", None):
+            a = a.ipv4_mapped
+        return a.is_private or a.is_loopback or a.is_link_local
+    except ValueError:
+        return False
+
+_BREMSE, _BREMSE_SPERRE = {}, threading.Lock()
+def zu_viele(schluessel, max_anzahl, sekunden):
+    """Einfache Anfragebremse (gleitendes Fenster, im Speicher)."""
+    jetzt = time.monotonic()
+    with _BREMSE_SPERRE:
+        q = _BREMSE.setdefault(schluessel, deque())
+        while q and q[0] < jetzt - sekunden:
+            q.popleft()
+        if len(q) >= max_anzahl:
+            return True
+        q.append(jetzt)
+        if len(_BREMSE) > 5000:                      # Speicher begrenzen
+            for k in [k for k, v in _BREMSE.items() if not v or v[-1] < jetzt - 600]:
+                _BREMSE.pop(k, None)
+        return False
+
+DATUM_RE = _re.compile(r"\d{4}-\d{2}-\d{2}")
+MONAT_RE = _re.compile(r"\d{4}-\d{2}")
+ZAHL_FELDER = {"stand", "km", "kd_intervall", "kd_monate", "stand_vorlauf", "mail_port"}
+LANGTEXT_FELDER = {"notiz", "teile", "punkte", "mail_an", "beschreibung", "text"}
+
+def eingaben_pruefen(f):
+    """Prüft jedes Formular auf dem Server: Längen, Datums- und Zahlenfelder. Gibt Fehlertext oder None."""
+    for k in f.keys():
+        for v in f.getlist(k):
+            if "\x00" in v:
+                return "Ungültige Zeichen."
+            if len(v) > (5000 if k in LANGTEXT_FELDER else 500):
+                return "Eine Eingabe ist zu lang."
+            v = v.strip()
+            if not v:
+                continue
+            if k in ("datum", "kd_datum"):
+                if not DATUM_RE.fullmatch(v):
+                    return "Ungültiges Datum."
+                try:
+                    datetime.date.fromisoformat(v)
+                except ValueError:
+                    return "Ungültiges Datum."
+            elif k == "tuev":
+                if not MONAT_RE.fullmatch(v) or not 1 <= int(v[5:7]) <= 12:
+                    return "Ungültiger TÜV-Monat."
+            elif k in ZAHL_FELDER:
+                if len(v) > 20 or zahl(v) is None:
+                    return "Bitte eine Zahl eingeben."
+    return None
+
+FEHLER_SEITE = """<header><a class="back" href="/">‹ Zurück</a><h1>{{ titel }}</h1></header>
+<main><div class="box"><p>{{ text }}</p><a class="btn" href="/" style="text-align:center;text-decoration:none">Zur Startseite</a></div></main>"""
+
+def fehlerseite(code, titel, text):
+    return render_template_string(BASE, body=render_template_string(FEHLER_SEITE, titel=titel, text=text)), code
+
+@app.before_request
+def schutz():
+    ip = request.remote_addr or "?"
+    # 1. Von außerhalb des Heimnetzes nur verschlüsselt (https)
+    if not request.is_secure and not ip_privat(ip) and os.environ.get("MASCHINEN_HTTP_ERLAUBT") != "1":
+        return fehlerseite(403, "Nur über https", "Von unterwegs geht die App nur verschlüsselt. Bitte das Zertifikat einrichten (Einstellungen → Zertifikat).")
+    # 2. Anfragebremse: allgemein und besonders für Formulare
+    if zu_viele(("alle", ip), 600, 60) or (request.method == "POST" and zu_viele(("post", ip), 90, 60)):
+        return fehlerseite(429, "Zu viele Anfragen", "Bitte kurz warten und dann noch einmal versuchen.")
+    if request.method == "POST":
+        # 3. Formulare nur von der App selbst annehmen (Schutz vor fremden Seiten, CSRF)
+        herkunft = request.headers.get("Origin") or request.headers.get("Referer")
+        if herkunft and herkunft != "null":
+            from urllib.parse import urlsplit
+            if urlsplit(herkunft).netloc != request.host:
+                return fehlerseite(403, "Nicht erlaubt", "Diese Anfrage kam nicht von der App selbst.")
+        # 4. Eingaben prüfen
+        fehler = eingaben_pruefen(request.form)
+        if fehler:
+            return fehlerseite(400, "Eingabe prüfen", fehler + " Bitte zurückgehen und korrigieren.")
 
 @app.before_request
 def anmeldung_pruefen():
@@ -664,9 +815,37 @@ def sicherheits_kopfzeilen(r):
     r.headers.setdefault("X-Frame-Options", "DENY")
     r.headers.setdefault("X-Content-Type-Options", "nosniff")
     r.headers.setdefault("Referrer-Policy", "same-origin")
-    if HTTPS:
+    r.headers.setdefault("Content-Security-Policy",
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; "
+        "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+    r.headers.setdefault("Permissions-Policy", "camera=(self), microphone=(), geolocation=(), payment=(), usb=()")
+    r.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+    if request.endpoint not in ("symbol", "manifest", "foto_zeigen"):
+        r.headers.setdefault("Cache-Control", "no-store")      # keine Seiten mit Daten im Zwischenspeicher
+    if request.is_secure:
         r.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
     return r
+
+@app.errorhandler(400)
+def _f400(e):
+    return fehlerseite(400, "Ungültige Anfrage", "Die Anfrage war unvollständig. Bitte noch einmal versuchen.")
+
+@app.errorhandler(403)
+def _f403(e):
+    return fehlerseite(403, "Nicht erlaubt", "Dafür fehlt dir die Berechtigung.")
+
+@app.errorhandler(404)
+def _f404(e):
+    return fehlerseite(404, "Nicht gefunden", "Diese Seite gibt es nicht (mehr).")
+
+@app.errorhandler(413)
+def _f413(e):
+    return fehlerseite(413, "Zu groß", "Die Datei ist zu groß (höchstens 15 MB).")
+
+@app.errorhandler(500)
+def _f500(e):
+    return fehlerseite(500, "Fehler", "Da ist etwas schiefgegangen. Bitte noch einmal versuchen.")
 
 # ---------- App-Symbol für den Homescreen (Traktor auf Grün) ----------
 import base64
@@ -741,7 +920,7 @@ def login():
         if neu:
             fehler = "Bitte einen Namen eingeben." if not name else pw_pruefen(pw, request.form.get("pw2"))
             if not fehler:
-                db().execute("INSERT INTO benutzer(name,pw_hash,admin) VALUES(?,?,1)", (name, generate_password_hash(pw)))
+                db().execute("INSERT INTO benutzer(name,pw_hash,admin) VALUES(?,?,1)", (name, pw_hash(pw)))
                 db().execute("DELETE FROM meta WHERE k='pw_hash'")      # altes gemeinsames Passwort entfällt
                 db().commit()
                 anmelden(db().execute("SELECT * FROM benutzer WHERE name=?", (name,)).fetchone())
@@ -757,8 +936,10 @@ def login():
                 fehler = "Zu viele Fehlversuche. Bitte 15 Minuten warten."
                 return page(LOGIN, neu=neu, fehler=fehler, name=name)
             u = db().execute("SELECT * FROM benutzer WHERE name=?", (name,)).fetchone()
-            if u and check_password_hash(u["pw_hash"], pw):
+            if u and pw_ok(u["pw_hash"], pw):
                 db().execute("DELETE FROM login_fehler WHERE name=?", (name.lower(),))
+                if pw_veraltet(u["pw_hash"]):          # alten Hash gleich auf das sichere Verfahren umstellen
+                    db().execute("UPDATE benutzer SET pw_hash=? WHERE id=?", (pw_hash(pw), u["id"]))
                 db().commit()
                 anmelden(u)
                 return redirect("/")
@@ -812,14 +993,23 @@ def passwort():
         return page(PW_FORM, fehler=None, ok="b", po_an=aktiv("po"), mail_an=aktiv("mail"), selbst=True)
     if request.method == "POST":
         f = request.form
-        if not check_password_hash(g.user["pw_hash"], f.get("alt", "")):
+        ip, jetzt, kname = request.remote_addr or "?", time.time(), g.user["name"].lower()
+        db().execute("DELETE FROM login_fehler WHERE zeit < ?", (jetzt - 900,))
+        if db().execute("SELECT COUNT(*) FROM login_fehler WHERE name=?", (kname,)).fetchone()[0] >= 5:
+            db().commit()
+            fehler = "Zu viele Fehlversuche. Bitte 15 Minuten warten."
+        elif not pw_ok(g.user["pw_hash"], f.get("alt", "")):
+            db().execute("INSERT INTO login_fehler(ip,name,zeit) VALUES(?,?,?)", (ip, kname, jetzt))
+            db().commit()
             time.sleep(1.5)
             fehler = "Altes Passwort ist falsch."
         else:
             fehler = pw_pruefen(f.get("pw", ""), f.get("pw2"))
             if not fehler:
-                db().execute("UPDATE benutzer SET pw_hash=? WHERE id=?", (generate_password_hash(f["pw"]), g.user["id"]))
+                db().execute("UPDATE benutzer SET pw_hash=? WHERE id=?", (pw_hash(f["pw"]), g.user["id"]))
+                sitzungen_beenden(g.user["id"])                 # andere Geräte abmelden …
                 db().commit()
+                anmelden(db().execute("SELECT * FROM benutzer WHERE id=?", (g.user["id"],)).fetchone())   # … dieses bleibt angemeldet
                 ok = True
     return page(PW_FORM, fehler=fehler, ok=ok, po_an=aktiv("po"), mail_an=aktiv("mail"),
                 selbst=meta_get("selbst_eintragen", "1") != "0")
@@ -855,7 +1045,7 @@ BENUTZER = """
         {% if u.id != g.user.id %}
         <form method="post" style="margin-top:8px"><input type="hidden" name="art" value="admin"><input type="hidden" name="uid" value="{{u.id}}">
           <button class="btn" style="background:var(--card);color:var(--accent);border:1px solid var(--eingabe);width:100%">{{ 'Admin-Recht entziehen' if u.admin else 'Zum Admin machen' }}</button></form>
-        <form method="post" onsubmit="return confirm('{{u.name}} löschen? Die Einträge bleiben erhalten.')"><input type="hidden" name="art" value="del"><input type="hidden" name="uid" value="{{u.id}}">
+        <form method="post" data-frage="{{u.name}} löschen? Die Einträge bleiben erhalten." onsubmit="return confirm(this.dataset.frage)"><input type="hidden" name="art" value="del"><input type="hidden" name="uid" value="{{u.id}}">
           <button class="del">Benutzer löschen</button></form>{% endif %}
       </details>
     </div>
@@ -882,21 +1072,26 @@ def benutzer():
         f = request.form
         if f["art"] == "neu":
             name = f.get("name", "").strip()
-            fehler = "Bitte einen Namen eingeben." if not name else pw_pruefen(f.get("pw", ""), f.get("pw", ""))
+            fehler = "Bitte einen Namen eingeben." if not name else "Name ist zu lang (höchstens 60 Zeichen)." if len(name) > 60 else pw_pruefen(f.get("pw", ""), f.get("pw", ""))
             if not fehler and db().execute("SELECT 1 FROM benutzer WHERE name=?", (name,)).fetchone():
                 fehler = f"„{name}“ gibt es schon."
             if not fehler:
                 db().execute("INSERT INTO benutzer(name,pw_hash,admin,loeschen,vorlagen,drucken) VALUES(?,?,?,?,?,?)",
-                             (name, generate_password_hash(f["pw"]), 1 if f.get("admin") else 0,
+                             (name, pw_hash(f["pw"]), 1 if f.get("admin") else 0,
                               1 if f.get("loeschen") else 0, 1 if f.get("vorlagen") else 0, 1 if f.get("drucken") else 0))
                 ok = f"{name} angelegt."
         elif f["art"] == "pw":
             fehler = pw_pruefen(f.get("pw", ""), f.get("pw", ""))
             if not fehler:
-                db().execute("UPDATE benutzer SET pw_hash=? WHERE id=?", (generate_password_hash(f["pw"]), f["uid"]))
-                ok = "Passwort gesetzt."
+                db().execute("UPDATE benutzer SET pw_hash=? WHERE id=?", (pw_hash(f["pw"]), f["uid"]))
+                sitzungen_beenden(f["uid"])
+                if str(f["uid"]) == str(g.user["id"]):
+                    db().commit()
+                    anmelden(db().execute("SELECT * FROM benutzer WHERE id=?", (g.user["id"],)).fetchone())
+                ok = "Passwort gesetzt – alle Geräte dieses Benutzers sind abgemeldet."
         elif f["art"] == "admin" and str(g.user["id"]) != f["uid"]:   # sich selbst nicht entziehen -> immer ein Admin
             db().execute("UPDATE benutzer SET admin = 1 - COALESCE(admin,0) WHERE id=?", (f["uid"],))
+            sitzungen_beenden(f["uid"])
             ok = "Gespeichert."
         elif f["art"] == "benachrichtigung":
             benachrichtigung_speichern(f["uid"], f)
@@ -1455,8 +1650,9 @@ def maschine(mid):
             z = zahl(f.get("stand"))
             db().execute("UPDATE reparatur SET erledigt=1, datum=?, stand=? WHERE id=? AND maschine_id=?",
                          (f.get("datum") or heute, std(z) if z is not None else "", f["rid"], mid))
-            db().execute("UPDATE punkt SET erledigt=1, datum=COALESCE(datum,?), von=COALESCE(von,wer()) WHERE rep_id=? AND erledigt=0",
-                         (f.get("datum") or heute, f["rid"]))
+            db().execute("""UPDATE punkt SET erledigt=1, datum=COALESCE(datum,?), von=COALESCE(von,wer())
+                            WHERE rep_id=? AND erledigt=0 AND rep_id IN (SELECT id FROM reparatur WHERE maschine_id=?)""",
+                         (f.get("datum") or heute, f["rid"], mid))
         elif art == "checkliste":      # Checkliste als offene Arbeit anlegen
             cl = db().execute("SELECT * FROM checkliste WHERE id=?", (f["cid"],)).fetchone()
             if cl:
@@ -1517,10 +1713,10 @@ def maschine(mid):
             db().execute("INSERT INTO teil(maschine_id,name,nummer,lieferant,status,rep_id) VALUES(?,?,?,?,?,?)",
                          (mid, f["name"], f.get("nummer", ""), f.get("lieferant", ""), f.get("status") or "benötigt", rid))
         elif art == "status":
-            alt = db().execute("SELECT status FROM teil WHERE id=?", (f["tid"],)).fetchone()
+            alt = db().execute("SELECT status FROM teil WHERE id=? AND maschine_id=?", (f["tid"], mid)).fetchone()
             if alt:
                 neu_status = STATUS[(STATUS.index(alt["status"]) + 1) % 3] if alt["status"] in STATUS else STATUS[0]
-                db().execute("UPDATE teil SET status=? WHERE id=?", (neu_status, f["tid"]))
+                db().execute("UPDATE teil SET status=? WHERE id=? AND maschine_id=?", (neu_status, f["tid"], mid))
         elif art == "teil_zuordnen":    # vorhandenes Teil einer Arbeit zuordnen (oder lösen)
             rid = f.get("rep_id") or None
             if rid and not db().execute("SELECT 1 FROM reparatur WHERE id=? AND maschine_id=?", (rid, mid)).fetchone():
@@ -1930,7 +2126,7 @@ VORLAGEN = """
   {% if ok %}<div class="hint ok"><b>{{ok}}</b></div>{% endif %}
   <div class="list">
     <h2>Vorauswahl für Arbeiten</h2>
-    <div class="chips">{% for v in vorauswahl %}{% if darf_vorlagen %}<form method="post" style="display:inline" onsubmit="return confirm('„{{v.name}}“ aus der Vorauswahl löschen?')">
+    <div class="chips">{% for v in vorauswahl %}{% if darf_vorlagen %}<form method="post" style="display:inline" data-frage="„{{v.name}}“ aus der Vorauswahl löschen?" onsubmit="return confirm(this.dataset.frage)">
       <input type="hidden" name="art" value="v_del"><input type="hidden" name="vid" value="{{v.id}}">
       <button class="chip" title="Löschen">{{v.name}} ✕</button></form>{% else %}<span class="chip">{{v.name}}</span>{% endif %}{% else %}<span class="s">Noch keine Vorauswahl.</span>{% endfor %}</div>
     <div class="muted">{{ 'Antippen löscht den Eintrag aus der Vorauswahl.' if darf_vorlagen else 'Neue anlegen geht. Ändern und Löschen darf nur, wer die Freigabe hat.' }}</div>
@@ -2344,7 +2540,9 @@ document.querySelectorAll('.wisch').forEach(function(w){
 
 
 def schluessel():
-    """Geheimer Schlüssel für die Anmelde-Cookies, einmal erzeugt und in der DB gespeichert."""
+    """Geheimer Schlüssel für die Anmelde-Cookies: aus MASCHINEN_SECRET_KEY, sonst einmal erzeugt und in der DB gespeichert."""
+    if len(os.environ.get("MASCHINEN_SECRET_KEY", "")) >= 32:
+        return os.environ["MASCHINEN_SECRET_KEY"]
     c = sqlite3.connect(DB)
     r = c.execute("SELECT v FROM meta WHERE k='secret'").fetchone()
     if not r:
@@ -2355,7 +2553,11 @@ def schluessel():
     return r[0]
 
 # ---------------- Einstellungen, Sicherung auf USB-Stick, Pushover ----------------
+GEHEIM_ENV = {"po_token": "MASCHINEN_PUSHOVER_TOKEN", "mail_pw": "MASCHINEN_MAIL_PASSWORT"}
+
 def meta_get(k, standard=""):
+    if k in GEHEIM_ENV and os.environ.get(GEHEIM_ENV[k]):      # Schlüssel aus Umgebungsvariable haben Vorrang
+        return os.environ[GEHEIM_ENV[k]]
     r = sqlite3.connect(DB).execute("SELECT v FROM meta WHERE k=?", (k,)).fetchone()
     return r[0] if r and r[0] is not None else standard
 
@@ -3083,9 +3285,11 @@ def einstellungen():
     if request.method == "POST":
         f = request.form
         if f.get("art") == "speichern":
-            for k in ("betrieb", "po_user", "po_token", "backup_pfad", "app_url",
+            for k in ("betrieb", "po_user", "backup_pfad", "app_url",
                       "mail_server", "mail_port", "mail_von", "mail_an"):
                 meta_set(k, (f.get(k) or "").strip())
+            if (f.get("po_token") or "").strip():      # leer lassen = gespeicherten Token behalten
+                meta_set("po_token", f.get("po_token").strip())
             if "mail_konto" in f or "mail_user" in f:
                 meta_set("mail_user", (f.get("mail_konto") or f.get("mail_user") or "").strip())
             meta_set("selbst_eintragen", "1" if f.get("selbst_eintragen") else "0")
@@ -3179,7 +3383,7 @@ def einstellungen():
       {{ wann_haken('po', v.po_wann) }}
       {{ uhrzeit('po', v.po_stunde) }}
       <label class="f">User Key <span class="muted">(optional – jeder Benutzer kann unter „Mein Konto“ seinen eigenen eintragen)</span><input name="po_user" value="{{ v.po_user }}" autocomplete="off" autocapitalize="off"></label>
-      <label class="f">API Token <span class="muted">(von der Anwendung „Maschinen“)</span><input name="po_token" value="{{ v.po_token }}" autocomplete="off" autocapitalize="off"></label>
+      <label class="f">API Token <span class="muted">(von der Anwendung „Maschinen“){{ ' – gespeichert, leer lassen, um ihn zu behalten' if v.po_token_da else '' }}</span><input name="po_token" value="" autocomplete="off" autocapitalize="off" data-1p-ignore data-lpignore="true"></label>
       <button class="btn dark" form="f-test">Test-Nachricht</button>
       {{ hinweis('po') }}
     </div>
@@ -3259,7 +3463,7 @@ def einstellungen():
     <div class="muted">Installiert: Version {{ version_de(version) }}{% if v.auto_update %} · sucht jeden Tag selbst nach Updates{% endif %}</div>
     <button class="btn dark">Nach Update suchen</button>
     {{ hinweis('update_suchen') }}
-    {% if v.update_neu and version_zahl(v.update_neu) > version_zahl(version) %}<button class="btn" form="f-update" onclick="return confirm('Version {{ version_de(v.update_neu) }} jetzt einspielen? Deine Daten bleiben erhalten.')">Jetzt aktualisieren auf {{ version_de(v.update_neu) }}</button>{% endif %}
+    {% if v.update_neu and version_zahl(v.update_neu) > version_zahl(version) %}<button class="btn" form="f-update" data-frage="Version {{ version_de(v.update_neu) }} jetzt einspielen? Deine Daten bleiben erhalten." onclick="return confirm(this.dataset.frage)">Jetzt aktualisieren auf {{ version_de(v.update_neu) }}</button>{% endif %}
   </form>
   <form class="box" id="zurueck" method="post" style="display:flex;flex-direction:column;gap:10px"
         onsubmit="var s=this.sicherung; return s.value && confirm('Sicherung „' + s.options[s.selectedIndex].text + '“ zurückspielen?\\n\\nAlles, was seitdem eingetragen wurde, ist danach weg. Der jetzige Stand wird vorher automatisch gesichert und kann wieder zurückgeholt werden.')">
@@ -3282,9 +3486,9 @@ def einstellungen():
     c.addEventListener('change', function(){ document.getElementById('teil-' + c.dataset.teil).hidden = !c.checked; });
   });
   </script>
-</main>""", meldung=meldung, z=zert_info(), zhost=app_host(), zbefehle=(zert_befehle(app_host()) if app_host() else ""), heute=datetime.date.today(), sicherungen=sicherungen_liste(), version=VERSION, version_de=version_de, version_zahl=version_zahl, v=dict({k: meta_get(k) for k in ("betrieb", "update_url", "update_neu", "po_user", "po_token", "backup_pfad", "app_url", "backup_status",
+</main>""", meldung=meldung, z=zert_info(), zhost=app_host(), zbefehle=(zert_befehle(app_host()) if app_host() else ""), heute=datetime.date.today(), sicherungen=sicherungen_liste(), version=VERSION, version_de=version_de, version_zahl=version_zahl, v=dict({k: meta_get(k) for k in ("betrieb", "update_url", "update_neu", "po_user", "backup_pfad", "app_url", "backup_status",
                                          "mail_server", "mail_port", "mail_user", "mail_von", "mail_an")},
-                     mail_pw_da=bool(meta_get("mail_pw")), po_wann=rhythmus("po"), mail_wann=rhythmus("mail"),
+                     mail_pw_da=bool(meta_get("mail_pw")), po_token_da=bool(meta_get("po_token")), po_wann=rhythmus("po"), mail_wann=rhythmus("mail"),
                      po_aktiv=aktiv("po"), mail_aktiv=aktiv("mail"), usb_aktiv=aktiv("usb"),
                      po_stunde=stunde("po"), mail_stunde=stunde("mail"), stand_aktiv=aktiv("stand"),
                      stand_rhythmus=meta_get("stand_rhythmus") or "jahr", stand_vorlauf=meta_get("stand_vorlauf") or "7", selbst_eintragen=meta_get("selbst_eintragen", "1") != "0",
@@ -3314,7 +3518,7 @@ def einrichten():
     """Wird beim Laden ausgeführt – egal ob mit Gunicorn oder direkt gestartet."""
     init_db()
     app.secret_key = schluessel()
-    app.permanent_session_lifetime = datetime.timedelta(days=365)
+    app.permanent_session_lifetime = datetime.timedelta(days=90)     # danach neu anmelden
     https = os.path.exists(CERT) and os.path.exists(KEY)
     app.config["SESSION_COOKIE_SECURE"] = https
     app.config["SESSION_COOKIE_HTTPONLY"] = True
@@ -3331,5 +3535,19 @@ if __name__ == "__main__":
     import sys
     if "--taeglich" in sys.argv:          # vom systemd-Timer jeden Morgen aufgerufen
         taeglich()
+        sys.exit(0)
+    if "--passwort" in sys.argv:          # Notfall: Passwort am Rechner selbst neu setzen (python3 maschinen.py --passwort NAME)
+        import getpass
+        name = sys.argv[sys.argv.index("--passwort") + 1] if len(sys.argv) > sys.argv.index("--passwort") + 1 else input("Benutzername: ")
+        c = sqlite3.connect(DB)
+        if not c.execute("SELECT 1 FROM benutzer WHERE name=?", (name,)).fetchone():
+            sys.exit(f"Benutzer „{name}“ gibt es nicht.")
+        pw = getpass.getpass("Neues Passwort (mind. 8 Zeichen): ")
+        if len(pw) < 8 or pw != getpass.getpass("Noch einmal: "):
+            sys.exit("Zu kurz oder nicht gleich – nichts geändert.")
+        c.execute("UPDATE benutzer SET pw_hash=?, sitzung=COALESCE(sitzung,0)+1 WHERE name=?", (pw_hash(pw), name))
+        c.execute("DELETE FROM login_fehler WHERE name=?", (name.lower(),))
+        c.commit()
+        print("Passwort gesetzt, alle Geräte dieses Benutzers sind abgemeldet.")
         sys.exit(0)
     app.run(host="0.0.0.0", port=5000, threaded=True, ssl_context=(CERT, KEY) if HTTPS else None)
