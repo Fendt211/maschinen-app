@@ -55,7 +55,7 @@ def pw_veraltet(gespeichert):
             return True
     return True
 
-VERSION = "2026.12.11-60"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
+VERSION = "2026.12.13-61"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -189,6 +189,11 @@ def init_db():
         c.execute("ALTER TABLE benutzer ADD COLUMN mail TEXT")       # eigene Mailadresse (optional)
     if "drucken" not in [r[1] for r in c.execute("PRAGMA table_info(benutzer)")]:
         c.execute("ALTER TABLE benutzer ADD COLUMN drucken INT DEFAULT 1")    # darf Arbeitsliste drucken (Standard: ja)
+    _mspalten = [r[1] for r in c.execute("PRAGMA table_info(maschine)")]
+    if "foto" not in _mspalten:
+        c.execute("ALTER TABLE maschine ADD COLUMN foto TEXT")            # eigenes Foto der Maschine (Dateiname in fotos/)
+    if "foto_symbol" not in _mspalten:
+        c.execute("ALTER TABLE maschine ADD COLUMN foto_symbol INT DEFAULT 0")   # Foto statt Symbol anzeigen
     if "sitzung" not in [r[1] for r in c.execute("PRAGMA table_info(benutzer)")]:
         c.execute("ALTER TABLE benutzer ADD COLUMN sitzung INT DEFAULT 0")    # hochzählen = alle Anmeldungen ungültig
     if "vorlagen" not in [r[1] for r in c.execute("PRAGMA table_info(benutzer)")]:
@@ -288,6 +293,7 @@ label.f{display:flex;flex-direction:column;gap:5px;font-size:14px;font-weight:60
 .btn.dark{background:var(--dunkelknopf)}
 .btn.plus{background:#E8A33D;color:var(--fg);width:46px;height:46px;font-size:24px;padding:0;border-radius:50%}
 .bild{width:50px;height:50px;flex-shrink:0;display:block}
+.foto-symbol{border-radius:50%;object-fit:cover;border:3px solid rgb(98,122,100);box-sizing:border-box;background:rgb(33,44,48)}
 .ico{width:46px;height:46px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex-shrink:0;background:#1F4A2A;color:#7CC47F}
 .ico svg{width:28px;height:28px}
 .ico.anbau{background:#E88A2A;color:#5A2E00}
@@ -461,6 +467,21 @@ def icon(name):
 
 KAT_ICON = {"selbst": "traktor", "fzg": "transporter", "anbau": "anbau"}
 
+def symbol_src(m):
+    """Bild-Adresse für die Maschine: eigenes Foto (wenn als Symbol gewählt) oder das passende Symbol."""
+    try:
+        if m["foto"] and m["foto_symbol"]:
+            return f"/mbild/{m['id']}?v={m['foto'][:16]}"
+    except (IndexError, KeyError):
+        pass
+    return f"/bild/{bild_name(m)}.png?v=18"
+
+def ist_foto_symbol(m):
+    try:
+        return bool(m["foto"] and m["foto_symbol"])
+    except (IndexError, KeyError):
+        return False
+
 def bild_name(m):
     """Welches Symbol eine Maschine bekommt (bei Selbstfahrend je nach Art)."""
     try:
@@ -473,6 +494,8 @@ def bild_name(m):
 def page(tpl, **kw):
     kw.setdefault("icon", icon)
     kw.setdefault("bild_name", bild_name)
+    kw.setdefault("symbol_src", symbol_src)
+    kw.setdefault("ist_foto_symbol", ist_foto_symbol)
     kw.setdefault("KAT_ICON", KAT_ICON)
     kw.setdefault("g", g)
     kw.setdefault("darf_loeschen", darf_loeschen())
@@ -821,7 +844,7 @@ def sicherheits_kopfzeilen(r):
         "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
     r.headers.setdefault("Permissions-Policy", "camera=(self), microphone=(), geolocation=(), payment=(), usb=()")
     r.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
-    if request.endpoint not in ("symbol", "manifest", "foto_zeigen"):
+    if request.endpoint not in ("symbol", "manifest", "foto_zeigen", "maschinen_bild"):
         r.headers.setdefault("Cache-Control", "no-store")      # keine Seiten mit Daten im Zwischenspeicher
     if request.is_secure:
         r.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
@@ -1216,7 +1239,7 @@ def index():
     <div class="label">{{titel}} ({{liste|length}})</div>
     {% for m in liste %}
     <a class="card" href="/m/{{m.id}}">
-      <img class="bild" src="/bild/{{ bild_name(m) }}.png?v=18" alt="">
+      <img class="bild{{ ' foto-symbol' if ist_foto_symbol(m) }}" src="{{ symbol_src(m) }}" alt="">
       <div class="grow">
         <div class="t">{{m.name}}</div>
         <div class="s">{{ untertitel(m, w[m.id]) }}</div>
@@ -1274,7 +1297,7 @@ def index():
 FORM = """
 <header><a class="back" href="{{zurueck}}">‹ Abbrechen</a><h1>{{titel}}</h1></header>
 <main>
-<form class="karten" method="post">
+<form class="karten" method="post" enctype="multipart/form-data">
 <div class="karte">
   <div class="kt">Symbol</div>
   <div class="f" style="font-size:14px;font-weight:600">Kategorie: <span id="kat-name" style="font-weight:600;color:var(--accent)"></span></div>
@@ -1288,6 +1311,31 @@ FORM = """
       {% for k, t in liste.items() %}<label title="{{t}}"><input type="radio" name="art_{{kk}}" value="{{k}}" data-name="{{t}}" {% if gew==k %}checked{% endif %} onchange="umschalten()"><span><img src="/bild/{{k}}.png?v=18" alt="{{t}}"></span></label>{% endfor %}
     </div>
   </div>{% endfor %}
+  <div class="f" style="font-size:14px;font-weight:600;margin-top:14px">Foto der Maschine</div>
+  <div class="row" style="gap:12px;align-items:center;margin-top:6px">
+    <img id="mfoto-vorschau" src="{{ '/mbild/' ~ m.id ~ '?v=' ~ m.foto[:16] if m and m.foto else '' }}" alt="" style="width:64px;height:64px;border-radius:50%;object-fit:cover;{{ '' if m and m.foto else 'display:none;' }}box-shadow:0 0 0 3px rgb(98,122,100)">
+    <label class="btn dark" style="cursor:pointer;margin:0">📷 {{ 'Foto ändern' if m and m.foto else 'Foto aufnehmen' }}<input type="file" name="mfoto" id="mfoto" accept="image/*" style="display:none"></label>
+  </div>
+  <label class="row" style="gap:8px;margin-top:10px;font-size:15px"><input type="checkbox" name="foto_symbol" value="1" {{ 'checked' if m and m.foto_symbol }} style="width:22px;height:22px"> Foto als Symbol verwenden</label>
+  {% if m and m.foto %}<label class="row" style="gap:8px;margin-top:6px;font-size:15px"><input type="checkbox" name="foto_weg" value="1" style="width:22px;height:22px"> Foto entfernen</label>{% endif %}
+  <script>
+  { const inp = document.getElementById('mfoto'), vs = document.getElementById('mfoto-vorschau');
+    inp.addEventListener('change', () => {           /* am Handy verkleinern, damit es schnell hochlädt */
+      const d = inp.files && inp.files[0]; if (!d) return;
+      const img = new Image(), url = URL.createObjectURL(d);
+      img.onload = () => {
+        try {
+          const max = 1200, f = Math.min(1, max / Math.max(img.width, img.height));
+          const c = document.createElement('canvas'); c.width = Math.round(img.width * f); c.height = Math.round(img.height * f);
+          c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+          c.toBlob(b => { try { if (b) { const dt = new DataTransfer(); dt.items.add(new File([b], 'maschine.jpg', {type: 'image/jpeg'})); inp.files = dt.files; } } catch (e) {} }, 'image/jpeg', 0.85);
+          vs.src = c.toDataURL('image/jpeg', 0.6); vs.style.display = 'block';
+        } catch (e) { vs.src = url; vs.style.display = 'block'; }
+      };
+      img.src = url;
+    });
+  }
+  </script>
 </div>
 <div class="karte">
   <div class="kt">Angaben</div>
@@ -1402,6 +1450,35 @@ def form_daten():
     return (f["name"], f.get("kategorie", "selbst") if f.get("kategorie") in KATEGORIEN else "selbst", f.get("kennzeichen", "").strip().upper(),
             f.get("nummer", ""), f.get("typ", ""), f.get("notiz", ""))
 
+def maschinen_foto_speichern(mid):
+    """Foto der Maschine speichern, entfernen und „als Symbol“ setzen. Gibt Fehlertext oder None."""
+    f = request.form
+    alt = db().execute("SELECT foto FROM maschine WHERE id=?", (mid,)).fetchone()
+    alt = alt["foto"] if alt else None
+    datei = request.files.get("mfoto")
+    daten = datei.read() if datei else b""
+    neu = None
+    if daten:
+        if daten[:3] == b"\xff\xd8\xff":
+            endung = "jpg"
+        elif daten[:8] == b"\x89PNG\r\n\x1a\n":
+            endung = "png"
+        else:
+            return "Das Foto konnte nicht gelesen werden (nur JPG oder PNG)."
+        os.makedirs(FOTOS, exist_ok=True)
+        neu = f"m{mid}_{int(time.time())}_{secrets.token_hex(4)}.{endung}"
+        with open(os.path.join(FOTOS, neu), "wb") as fh:
+            fh.write(daten)
+    if neu or f.get("foto_weg"):
+        if alt:
+            try:
+                os.remove(os.path.join(FOTOS, os.path.basename(alt)))
+            except OSError:
+                pass
+        db().execute("UPDATE maschine SET foto=? WHERE id=?", (neu, mid))
+    db().execute("UPDATE maschine SET foto_symbol=? WHERE id=?", (1 if f.get("foto_symbol") else 0, mid))
+    return None
+
 def art_speichern(mid, kat):
     art = request.form.get("art")
     art = request.form.get("art_" + kat)
@@ -1419,6 +1496,7 @@ def neu():
                 db().execute("INSERT INTO wechsel(maschine_id,name) VALUES(?,?)", (cur.lastrowid, n))
         oel_speichern(cur.lastrowid, daten[1])
         art_speichern(cur.lastrowid, daten[1])
+        maschinen_foto_speichern(cur.lastrowid)
         z = zahl(request.form.get("stand"))
         if z is not None and daten[1] in MIT_ZAEHLER:     # Stand gleich beim Anlegen
             db().execute("INSERT INTO stunden(maschine_id,datum,stand) VALUES(?,?,?)",
@@ -1440,7 +1518,10 @@ def bearbeiten(mid):
                      form_daten() + intervall_daten() + (mid,))
         oel_speichern(mid, form_daten()[1])
         art_speichern(mid, form_daten()[1])
+        fehler = maschinen_foto_speichern(mid)
         db().commit()
+        if fehler:
+            return fehlerseite(400, "Foto", fehler)
         return redirect(f"/m/{mid}")
     return page(FORM, m=m, kat=m["kategorie"], art=m["art"], titel="Bearbeiten", zurueck=f"/m/{mid}", oel=oel_zeile(mid),
                 kategorien=KATEGORIEN, kat_bild=KAT_BILD, arten=ARTEN)
@@ -1464,6 +1545,16 @@ def foto_speichern(rid, d):
         fh.write(daten)
     db().execute("INSERT INTO foto(rep_id,datei,datum,von) VALUES(?,?,?,wer())", (rid, name, datetime.date.today().isoformat()))
     return None
+
+@app.route("/mbild/<int:mid>")
+def maschinen_bild(mid):
+    m = db().execute("SELECT foto FROM maschine WHERE id=?", (mid,)).fetchone()
+    if not m or not m["foto"]:
+        abort(404)
+    pfad = os.path.join(FOTOS, os.path.basename(m["foto"]))
+    if not os.path.exists(pfad):
+        abort(404)
+    return send_file(pfad, mimetype="image/png" if pfad.endswith(".png") else "image/jpeg", max_age=86400 * 30)
 
 @app.route("/m/<int:mid>/druck")
 def druck(mid):
@@ -1734,6 +1825,12 @@ def maschine(mid):
             fotos_loeschen("id=? AND rep_id IN (SELECT id FROM reparatur WHERE maschine_id=?)", (f.get("fid"), mid))
         elif art == "del":
             fotos_loeschen("rep_id IN (SELECT id FROM reparatur WHERE maschine_id=?)", (mid,))
+            mf = db().execute("SELECT foto FROM maschine WHERE id=?", (mid,)).fetchone()
+            if mf and mf["foto"]:
+                try:
+                    os.remove(os.path.join(FOTOS, os.path.basename(mf["foto"])))
+                except OSError:
+                    pass
             for sql in ("DELETE FROM teil WHERE maschine_id=?", "DELETE FROM reparatur WHERE maschine_id=?",
                         "DELETE FROM stunden WHERE maschine_id=?", "DELETE FROM wechsel WHERE maschine_id=?",
                         "DELETE FROM maschine WHERE id=?"):
@@ -1807,6 +1904,7 @@ def maschine(mid):
     <span class="tag">{{ kategorien[m.kategorie] }}{% if m.typ %} · {{m.typ}}{% endif %}</span>
   </div>
   {% if m.notiz %}<p style="margin:10px 0 0;color:#D6E3D9">{{m.notiz}}</p>{% endif %}
+  {% if m.foto %}<a href="/mbild/{{m.id}}?v={{m.foto[:16]}}" target="_blank" style="display:block;margin-top:12px"><img src="/mbild/{{m.id}}?v={{m.foto[:16]}}" alt="Foto {{m.name}}" style="width:100%;max-height:240px;object-fit:cover;border-radius:14px;display:block"></a>{% endif %}
 </header>
 <main>
   {% if m.kategorie in ('selbst','fzg','anh') and (m.tuev or m.kategorie != 'selbst') %}
@@ -1859,7 +1957,7 @@ def maschine(mid):
 
   {% if wl or zaehler %}
   <div class="list">
-    <h2 class="row" style="gap:8px"><img src="/bild/{{ bild_name(m) }}.png?v=18" alt="" style="width:34px;height:34px">Wechsel</h2>
+    <h2 class="row" style="gap:8px"><img src="{{ symbol_src(m) }}" alt="" class="{{ 'foto-symbol' if ist_foto_symbol(m) }}" style="width:34px;height:34px">Wechsel</h2>
     <div class="rep">
       {% for x in wl %}<div class="e">
         <details class="tick"><summary class="row">
