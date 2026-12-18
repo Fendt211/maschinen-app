@@ -55,7 +55,7 @@ def pw_veraltet(gespeichert):
             return True
     return True
 
-VERSION = "2026.12.13-61"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
+VERSION = "2026.12.18-62"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -339,6 +339,8 @@ details.tick{width:100%}
 details.tick>summary{list-style:none;cursor:pointer;color:inherit;font-weight:400;padding:0}
 details.tick>summary::-webkit-details-marker{display:none}
 details.tick[open] .check{border-color:#1F7A4D;background:var(--gr-bg)}
+.augewrap{position:relative;display:block}.augewrap>input{width:100%;box-sizing:border-box;padding-right:48px}
+button.auge{position:absolute;right:0;top:0;bottom:0;width:46px;min-height:0!important;margin:0;padding:0!important;background:none!important;border:0!important;box-shadow:none!important;font-size:20px;line-height:1;border-radius:10px;filter:grayscale(.3);cursor:pointer}
 </style>
 </head><body><div id="ptr" style="position:fixed;left:0;right:0;top:0;text-align:center;color:#fff;font-size:14px;padding-top:calc(6px + env(safe-area-inset-top));transform:translateY(-60px);transition:transform .2s;z-index:9;pointer-events:none">↓ Zum Neuladen ziehen</div>
 <div class="wrap">{{ body|safe }}</div>
@@ -447,6 +449,23 @@ details.tick[open] .check{border-color:#1F7A4D;background:var(--gr-bg)}
       });
     }).catch(normal);
   });
+})();
+/* Auge im Passwortfeld wie in der Tor-App: 👁 zeigt das Passwort, 🙈 verbirgt es wieder */
+(function(){
+  function augen(){
+    document.querySelectorAll('input[type=password]:not([data-auge])').forEach(function(i){
+      i.dataset.auge = '1';
+      var w = document.createElement('span'); w.className = 'augewrap';
+      i.parentNode.insertBefore(w, i); w.appendChild(i);
+      var b = document.createElement('button'); b.type = 'button'; b.className = 'auge'; b.textContent = '👁';
+      b.setAttribute('aria-label', 'Passwort anzeigen');
+      b.onclick = function(e){ e.preventDefault(); var z = i.type === 'password'; i.type = z ? 'text' : 'password'; b.textContent = z ? '🙈' : '👁';
+        b.setAttribute('aria-label', z ? 'Passwort verbergen' : 'Passwort anzeigen'); };
+      w.appendChild(b);
+    });
+  }
+  augen();
+  new MutationObserver(augen).observe(document.body, {childList: true, subtree: true});
 })();
 </script></body></html>"""
 
