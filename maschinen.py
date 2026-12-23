@@ -55,7 +55,7 @@ def pw_veraltet(gespeichert):
             return True
     return True
 
-VERSION = "2026.12.23-64"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
+VERSION = "2026.12.23-66"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -723,7 +723,7 @@ def darf_vorlagen():
     u = g.get("user")
     return bool(u and (u["admin"] or u["vorlagen"]))
 
-LOESCH_AKTIONEN = {"teil_del", "rep_del", "stunden_del", "wechsel_del", "del", "foto_del", "einsatz_del"}
+LOESCH_AKTIONEN = {"teil_del", "rep_del", "stunden_del", "wechsel_del", "del", "foto_del", "einsatz_del", "rep_bearb"}
 FOTOS = os.path.join(HIER, "fotos")
 
 def fotos_loeschen(where, args):
@@ -1730,6 +1730,23 @@ def maschine(mid):
         heute = datetime.date.today().isoformat()
         if art in LOESCH_AKTIONEN and not darf_loeschen():
             abort(403)                  # Löschen nur mit Freigabe
+        # Zähler laufen nur vorwärts: kleinerer Stand als ein früher/gleichzeitig eingetragener wird abgelehnt
+        if art in ("stunden", "kd", "wechsel", "einsatz_start", "einsatz_ende") and m["kategorie"] in MIT_ZAEHLER:
+            d = f.get("datum") or heute
+            ziel = "#einsatz" if art.startswith("einsatz") else "#stunden"
+            z = zahl(f.get("stand"))
+            if z is not None:
+                vor = [(dd, st) for dd, st in staende(mid) if dd and dd <= d]
+                if vor:
+                    dd, st = max(vor, key=lambda x: x[1])
+                    if z < st:
+                        einheit = "km" if m["kategorie"] == "fzg" else "Std."
+                        return redirect(f"/m/{mid}?fehler={'stand_e' if ziel == '#einsatz' else 'stand'}&v={std(st)}+{einheit}&vd={dd}{ziel}")
+            k = zahl(f.get("km")) if art == "stunden" else None
+            if k is not None:
+                kv = db().execute("SELECT datum, km FROM km_stand WHERE maschine_id=? AND datum<=? ORDER BY km DESC LIMIT 1", (mid, d)).fetchone()
+                if kv and k < kv["km"]:
+                    return redirect(f"/m/{mid}?fehler=stand&v={std(kv['km'])}+km&vd={kv['datum']}#stunden")
         if art in ("arbeit", "rep") and f.get("merken") and f.get("beschreibung", "").strip():   # anlegen dürfen alle
             db().execute("INSERT OR IGNORE INTO vorlage(name) VALUES(?)", (f["beschreibung"].strip(),))
         if art == "arbeit":            # neue offene Arbeit (optional gleich mit Teilen)
@@ -1872,6 +1889,24 @@ def maschine(mid):
             db().execute("UPDATE teil SET rep_id=? WHERE id=? AND maschine_id=?", (rid, f["tid"], mid))
         elif art == "teil_del":
             db().execute("DELETE FROM teil WHERE id=? AND maschine_id=?", (f["tid"], mid))
+        elif art == "rep_bearb":       # erledigten Eintrag (Kundendienst, Wechsel, Arbeit) nachträglich ändern
+            r = db().execute("SELECT * FROM reparatur WHERE id=? AND maschine_id=? AND erledigt=1", (f.get("rid"), mid)).fetchone()
+            datum = f.get("datum") or ""
+            try:
+                datetime.date.fromisoformat(datum)
+            except ValueError:
+                datum = None
+            if r and datum:
+                z = zahl(f.get("stand"))
+                stand = std(z) if z is not None else (f.get("stand") or "").strip()[:30]
+                if r["art"] == "kundendienst" and z is None and m["kategorie"] in MIT_ZAEHLER:
+                    return redirect(f"/m/{mid}?fehler=kd#e{r['id']}")
+                text = (f.get("beschreibung") or "").strip()[:500] or r["beschreibung"]
+                db().execute("UPDATE reparatur SET datum=?, stand=?, beschreibung=? WHERE id=?", (datum, stand, text, r["id"]))
+                # beim Kundendienst mitgewechselte Teile bekommen dasselbe Datum und denselben Stand
+                db().execute("UPDATE reparatur SET datum=?, stand=? WHERE kd_id=?", (datum, stand, r["id"]))
+            db().commit()
+            return redirect(f"/m/{mid}#e{f.get('rid')}")
         elif art == "rep_del":
             if db().execute("SELECT 1 FROM reparatur WHERE id=? AND maschine_id=?", (f["rid"], mid)).fetchone():
                 db().execute("DELETE FROM punkt WHERE rep_id=?", (f["rid"],))
@@ -1996,6 +2031,7 @@ def maschine(mid):
       <div><div class="label">Aktueller Stand</div><div style="font-size:26px;font-weight:700">{{ std(w.aktuell) }} {{U}}</div>
         {% if km_akt %}<div style="font-size:17px;font-weight:600;color:var(--muted)">{{ std(km_akt.km) }} km <span class="muted">({{ km_akt.datum|datum }})</span></div>{% endif %}</div>
     </div>{% endif %}
+    {% if fehler == 'stand' %}<div class="hint" style="background:var(--rot-bg);color:var(--rot)"><b>Nicht gespeichert</b><span>Der Stand ist kleiner als ein schon eingetragener: {{ request.args.get('v','') }} am {{ request.args.get('vd','')|datum }}. Bitte prüfen – oder den falschen Eintrag löschen.</span></div>{% endif %}
     {% if fehler == 'kd' %}<div class="hint" style="background:var(--rot-bg);color:var(--rot)"><b>Kundendienst nicht gespeichert</b><span>Bitte den {{SL}} eintragen.</span></div>{% endif %}
     {% if w.kd or w.plan %}
     <div class="hint {{ 'warn' if w.faellig else 'ok' }}" style="padding-left:60px;position:relative">
@@ -2027,6 +2063,7 @@ def maschine(mid):
   {% if m.kategorie == 'selbst' %}
   <div class="box" style="background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:10px" id="einsatz">
     <div style="font-size:17px;font-weight:700">Arbeitsstunden je Arbeit</div>
+    {% if fehler == 'stand_e' %}<div class="hint" style="background:var(--rot-bg);color:var(--rot)"><b>Nicht gespeichert</b><span>Der Stand ist kleiner als ein schon eingetragener: {{ request.args.get('v','') }} am {{ request.args.get('vd','')|datum }}. Bitte prüfen – oder den falschen Eintrag löschen.</span></div>{% endif %}
     {% if fehler == 'einsatz' %}<div class="hint" style="background:var(--rot-bg);color:var(--rot)"><b>Nicht gespeichert</b><span>Der Stand am Ende ist kleiner als am Anfang.</span></div>{% endif %}
     {% if einsatz_laeuft %}
     <div class="hint ok"><b>Läuft: {{ einsatz_laeuft.arbeit }}</b><span>seit {{ einsatz_laeuft.start_datum|datum }} bei {{ std(einsatz_laeuft.start) }} Std.{% if einsatz_laeuft.von %} · {{ einsatz_laeuft.von }}{% endif %}</span></div>
@@ -2194,13 +2231,20 @@ Teile:{% for t in teile_je.get(a.id) %}
   <div class="list">
     <h2>Erledigt</h2>
     {% if reps %}<div class="rep">
-      {% for r in reps %}<div class="e row">
+      {% for r in reps %}<div class="e row" id="e{{r.id}}">
         <span class="done">✓</span>
         {% set rs = zahl(r.stand) %}
         <div class="grow">{% if r.art=='kundendienst' %}<span class="kdtag" style="display:inline-block;margin-bottom:4px">Kundendienst</span>{% endif %}<div class="muted">{{r.datum|datum}}{% if rs is not none %} · bei {{ std(rs) }} {{U}}{% elif r.stand %} · {{r.stand}}{% endif %}{% if r.erledigt_von or r.von %} · {{ r.erledigt_von or r.von }}{% endif %}</div><div style="margin-top:3px">{{r.beschreibung}}</div>
           {% if punkte.get(r.id) %}<div style="font-size:14px;color:var(--gr);font-weight:600">✓ {{ punkte[r.id]|map(attribute='text')|join(' · ') }}</div>{% endif %}
           {% if r.art=='kundendienst' %}{% set kt = kd_teile(r.id) %}{% if kt %}<div style="font-size:14px;font-weight:600;color:var(--gr)">Gewechselt: {{ kt|join(', ') }}</div>{% endif %}{% endif %}
           {% if rs is not none and w.aktuell is not none %}<div class="s">seitdem {{ std(w.aktuell - rs) }} {{U}}</div>{% endif %}
+          {% if darf_loeschen %}<details class="bearb" style="margin-top:4px"><summary style="font-size:13px;color:var(--muted);cursor:pointer;list-style:none">✎ Bearbeiten</summary>
+            <form method="post" class="box" style="border:none;padding:6px 0 0"><input type="hidden" name="art" value="rep_bearb"><input type="hidden" name="rid" value="{{r.id}}">
+              <div class="row"><label class="f grow">Datum<input type="date" name="datum" value="{{r.datum}}" required></label>
+              <label class="f grow">{{SL}}<input name="stand" inputmode="decimal" value="{{ std(rs) if rs is not none else (r.stand or '') }}"></label></div>
+              <label class="f">Beschreibung<input name="beschreibung" value="{{r.beschreibung}}"></label>
+              <button class="btn">Speichern</button>
+            </form></details>{% endif %}
           {{ fotoreihe(r.id, false) }}
           <label style="display:inline-flex;align-items:center;gap:4px;font-size:13px;color:var(--muted);cursor:pointer;margin-top:2px;font-size:12px;opacity:.7"title="Foto hinzufügen" aria-label="Foto hinzufügen"><span style="font-size:18px;line-height:1">📷</span><input type="file" accept="image/*" class="fotoinput" data-rid="{{r.id}}" style="display:none"></label></div>
         {% if darf_loeschen %}<form method="post" onsubmit="return confirm('Eintrag löschen?')"><input type="hidden" name="art" value="rep_del"><input type="hidden" name="rid" value="{{r.id}}"><button class="del" aria-label="Löschen">✕</button></form>{% endif %}
