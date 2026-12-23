@@ -55,7 +55,7 @@ def pw_veraltet(gespeichert):
             return True
     return True
 
-VERSION = "2026.12.20-63"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
+VERSION = "2026.12.23-64"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -131,6 +131,9 @@ def init_db():
         c.execute("ALTER TABLE reparatur ADD COLUMN art TEXT DEFAULT 'arbeit'")
     c.execute("CREATE TABLE IF NOT EXISTS stunden(id INTEGER PRIMARY KEY, maschine_id INT, datum TEXT, stand REAL)")
     c.execute("CREATE TABLE IF NOT EXISTS wechsel(id INTEGER PRIMARY KEY, maschine_id INT, name TEXT)")
+    # Einsätze: welche Arbeit (z. B. Laub schneiden) wie viele Betriebsstunden gebraucht hat (Stand Beginn -> Stand Ende)
+    c.execute("""CREATE TABLE IF NOT EXISTS einsatz(id INTEGER PRIMARY KEY, maschine_id INT, arbeit TEXT,
+                 start_datum TEXT, start REAL, ende_datum TEXT, ende REAL, von TEXT)""")
     if "wechsel_id" not in rcols:
         c.execute("ALTER TABLE reparatur ADD COLUMN wechsel_id INT")
     # Standard-Zeilen einmalig für bestehende selbstfahrende Maschinen
@@ -720,7 +723,7 @@ def darf_vorlagen():
     u = g.get("user")
     return bool(u and (u["admin"] or u["vorlagen"]))
 
-LOESCH_AKTIONEN = {"teil_del", "rep_del", "stunden_del", "wechsel_del", "del", "foto_del"}
+LOESCH_AKTIONEN = {"teil_del", "rep_del", "stunden_del", "wechsel_del", "del", "foto_del", "einsatz_del"}
 FOTOS = os.path.join(HIER, "fotos")
 
 def fotos_loeschen(where, args):
@@ -1823,6 +1826,34 @@ def maschine(mid):
             db().execute("UPDATE reparatur SET wechsel_id=NULL WHERE wechsel_id=?", (f["wid"],))
         elif art == "stunden_del":
             db().execute("DELETE FROM stunden WHERE id=? AND maschine_id=?", (f["sid"], mid))
+        elif art == "einsatz_start":   # Arbeit beginnen: Name + Stundenstand am Anfang
+            name, wert = (f.get("arbeit") or "").strip()[:60], zahl(f.get("stand"))
+            if name and wert is not None and not db().execute(
+                    "SELECT 1 FROM einsatz WHERE maschine_id=? AND ende IS NULL", (mid,)).fetchone():
+                db().execute("INSERT INTO einsatz(maschine_id,arbeit,start_datum,start,von) VALUES(?,?,?,?,wer())",
+                             (mid, name, f.get("datum") or heute, wert))
+            db().commit()
+            return redirect(f"/m/{mid}#einsatz")
+        elif art == "einsatz_ende":    # Arbeit fertig: Stundenstand am Ende -> Stunden = Ende - Anfang
+            e = db().execute("SELECT * FROM einsatz WHERE maschine_id=? AND ende IS NULL", (mid,)).fetchone()
+            wert = zahl(f.get("stand"))
+            if e and wert is not None and wert >= e["start"]:
+                d = f.get("datum") or heute
+                db().execute("UPDATE einsatz SET ende=?, ende_datum=? WHERE id=?", (wert, d, e["id"]))
+                db().execute("INSERT INTO stunden(maschine_id,datum,stand) VALUES(?,?,?)", (mid, d, wert))
+            elif e and wert is not None:
+                db().commit()
+                return redirect(f"/m/{mid}?fehler=einsatz#einsatz")
+            db().commit()
+            return redirect(f"/m/{mid}#einsatz")
+        elif art == "einsatz_weg":     # nur die gerade laufende Arbeit verwerfen (darf jeder)
+            db().execute("DELETE FROM einsatz WHERE maschine_id=? AND ende IS NULL", (mid,))
+            db().commit()
+            return redirect(f"/m/{mid}#einsatz")
+        elif art == "einsatz_del":
+            db().execute("DELETE FROM einsatz WHERE id=? AND maschine_id=?", (f.get("eid"), mid))
+            db().commit()
+            return redirect(f"/m/{mid}#einsatz")
         elif art == "teil":
             rid = f.get("rep_id") or None
             if rid and not db().execute("SELECT 1 FROM reparatur WHERE id=? AND maschine_id=?", (rid, mid)).fetchone():
@@ -1892,6 +1923,19 @@ def maschine(mid):
         fotos.setdefault(fo["rep_id"], []).append(fo)
     stunden_liste = db().execute("SELECT * FROM stunden WHERE maschine_id=? ORDER BY datum DESC, id DESC LIMIT 5",
                                  (mid,)).fetchall()
+    einsatz_laeuft = db().execute("SELECT * FROM einsatz WHERE maschine_id=? AND ende IS NULL", (mid,)).fetchone()
+    einsatz_jahr = request.args.get("ej") or str(datetime.date.today().year)
+    einsatz_jahre = [r[0] for r in db().execute(
+        "SELECT DISTINCT substr(ende_datum,1,4) FROM einsatz WHERE maschine_id=? AND ende IS NOT NULL ORDER BY 1 DESC", (mid,))]
+    einsatz_summe = db().execute("""SELECT arbeit, SUM(ende-start) AS std, COUNT(*) AS anzahl FROM einsatz
+        WHERE maschine_id=? AND ende IS NOT NULL AND substr(ende_datum,1,4)=? GROUP BY arbeit COLLATE NOCASE ORDER BY std DESC""",
+        (mid, einsatz_jahr)).fetchall()
+    einsatz_liste = db().execute("""SELECT * FROM einsatz WHERE maschine_id=? AND ende IS NOT NULL
+        ORDER BY ende_datum DESC, id DESC LIMIT 8""", (mid,)).fetchall()
+    einsatz_namen = [r[0] for r in db().execute("SELECT DISTINCT arbeit FROM einsatz ORDER BY arbeit COLLATE NOCASE")]
+    for v in ("Laub schneiden", "Mulchen", "Spritzen", "Entlauben", "Grubbern", "Lese", "Transport"):
+        if v.lower() not in [x.lower() for x in einsatz_namen]:
+            einsatz_namen.append(v)
     teile = db().execute("""SELECT t.*, r.beschreibung AS fuer FROM teil t LEFT JOIN reparatur r ON r.id=t.rep_id
         WHERE t.maschine_id=?
         ORDER BY t.id""", (mid,)).fetchall()   # feste Reihenfolge (wie eingetragen) – Status ändern verschiebt nichts
@@ -1978,6 +2022,44 @@ def maschine(mid):
         </div>{% endfor %}</div>{% endif %}
     </details>{% endif %}
     {{ kd_form() }}
+  </div>
+  {% endif %}
+  {% if m.kategorie == 'selbst' %}
+  <div class="box" style="background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:10px" id="einsatz">
+    <div style="font-size:17px;font-weight:700">Arbeitsstunden je Arbeit</div>
+    {% if fehler == 'einsatz' %}<div class="hint" style="background:var(--rot-bg);color:var(--rot)"><b>Nicht gespeichert</b><span>Der Stand am Ende ist kleiner als am Anfang.</span></div>{% endif %}
+    {% if einsatz_laeuft %}
+    <div class="hint ok"><b>Läuft: {{ einsatz_laeuft.arbeit }}</b><span>seit {{ einsatz_laeuft.start_datum|datum }} bei {{ std(einsatz_laeuft.start) }} Std.{% if einsatz_laeuft.von %} · {{ einsatz_laeuft.von }}{% endif %}</span></div>
+    <form method="post" class="box" style="border:none;padding:0"><input type="hidden" name="art" value="einsatz_ende">
+      <div class="row"><label class="f grow">Stundenstand am Ende<input name="stand" inputmode="decimal" required placeholder="z. B. {{ std(einsatz_laeuft.start) }}"></label>
+      <label class="f grow">Datum<input type="date" name="datum" value="{{heute}}"></label></div>
+      <button class="btn">Arbeit beenden</button>
+    </form>
+    <form method="post" onsubmit="return confirm('Begonnene Arbeit verwerfen?')"><input type="hidden" name="art" value="einsatz_weg"><button class="del" style="width:auto">Verwerfen</button></form>
+    {% else %}
+    <details><summary>Arbeit beginnen</summary>
+      <form method="post" class="box" style="border:none;padding:6px 0 0"><input type="hidden" name="art" value="einsatz_start">
+        <label class="f">Welche Arbeit?<input name="arbeit" list="einsatz-namen" required placeholder="z. B. Laub schneiden" autocomplete="off"></label>
+        <datalist id="einsatz-namen">{% for n in einsatz_namen %}<option value="{{n}}">{% endfor %}</datalist>
+        <div class="row"><label class="f grow">Stundenstand am Anfang<input name="stand" inputmode="decimal" required value="{{ std(w.aktuell) if w.aktuell is not none else '' }}"></label>
+        <label class="f grow">Datum<input type="date" name="datum" value="{{heute}}"></label></div>
+        <button class="btn">Arbeit beginnen</button>
+      </form>
+    </details>
+    {% endif %}
+    {% if einsatz_summe or einsatz_jahre %}
+    <div class="row between" style="align-items:center"><div class="label">Übersicht {{ einsatz_jahr }}</div>
+      {% if einsatz_jahre|length > 1 %}<div class="row" style="gap:6px">{% for j in einsatz_jahre %}<a href="?ej={{j}}#einsatz" style="font-size:14px;{{ 'font-weight:700' if j==einsatz_jahr else 'color:var(--muted)' }}">{{j}}</a>{% endfor %}</div>{% endif %}</div>
+    {% if einsatz_summe %}<table class="kv" style="width:100%">
+      {% for e in einsatz_summe %}<tr><td class="l">{{ e.arbeit }}</td><td style="text-align:right"><b>{{ std(e.std) }} Std.</b> <span class="muted">({{ e.anzahl }}×)</span></td></tr>{% endfor %}
+      <tr><td class="l"><b>Zusammen</b></td><td style="text-align:right"><b>{{ std(einsatz_summe|sum(attribute='std')) }} Std.</b></td></tr>
+    </table>{% else %}<div class="muted">In {{ einsatz_jahr }} noch nichts abgeschlossen.</div>{% endif %}
+    {% endif %}
+    {% if einsatz_liste %}<details><summary>Letzte Einsätze</summary><div class="list" style="margin-top:8px">
+      {% for e in einsatz_liste %}<div class="row between s" style="font-size:14px">
+        <span><b>{{ e.arbeit }}</b> · {{ e.start_datum|datum }}{% if e.ende_datum != e.start_datum %}–{{ e.ende_datum|datum }}{% endif %} · {{ std(e.start) }} → {{ std(e.ende) }} = <b>{{ std(e.ende - e.start) }} Std.</b>{% if e.von %} · {{e.von}}{% endif %}</span>
+        {% if darf_loeschen %}<form method="post" onsubmit="return confirm('Einsatz löschen?')"><input type="hidden" name="art" value="einsatz_del"><input type="hidden" name="eid" value="{{e.id}}"><button class="del" aria-label="Löschen">✕</button></form>{% endif %}
+      </div>{% endfor %}</div></details>{% endif %}
   </div>
   {% endif %}
 
@@ -2236,7 +2318,8 @@ document.querySelectorAll('.aktionen button').forEach(function(k){
   }});
 })();
 </script>""", m=m, reps=reps, offen=offen, teile=teile, status=STATUS, w=w, jahre=jahre, std=std,
-        stunden_liste=stunden_liste, zahl=zahl, wl=wl, kd_teile=kd_teile, alter=alter, kategorien=KATEGORIEN, vorlagen=vorlagen, teile_je=teile_je, ziele=senden_ziele(), punkte_liste=punkte_liste, checklisten=checklisten, punkte=punkte, fotos=fotos,
+        stunden_liste=stunden_liste, einsatz_laeuft=einsatz_laeuft, einsatz_summe=einsatz_summe, einsatz_liste=einsatz_liste,
+        einsatz_namen=einsatz_namen, einsatz_jahr=einsatz_jahr, einsatz_jahre=einsatz_jahre, zahl=zahl, wl=wl, kd_teile=kd_teile, alter=alter, kategorien=KATEGORIEN, vorlagen=vorlagen, teile_je=teile_je, ziele=senden_ziele(), punkte_liste=punkte_liste, checklisten=checklisten, punkte=punkte, fotos=fotos,
         km_akt=km_aktuell(mid) if m["kategorie"] == "selbst" else None, tuev=tuev_status(m), tuev_vorschlag=tuev_vorschlag(m),
         car=m["kategorie"] == "fzg", U="km" if m["kategorie"] == "fzg" else "Std.",
         SL="Kilometerstand" if m["kategorie"] == "fzg" else "Stundenstand", fehler=request.args.get("fehler"), heute=datetime.date.today().isoformat(),
