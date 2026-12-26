@@ -55,7 +55,7 @@ def pw_veraltet(gespeichert):
             return True
     return True
 
-VERSION = "2026.12.26-67"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
+VERSION = "2026.12.26-68"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -187,6 +187,8 @@ def init_db():
     bcols = [r[1] for r in c.execute("PRAGMA table_info(benutzer)")]
     if "po_key" not in bcols:
         c.execute("ALTER TABLE benutzer ADD COLUMN po_key TEXT")     # eigener Pushover-Key (optional)
+    if "ntfy" not in bcols:
+        c.execute("ALTER TABLE benutzer ADD COLUMN ntfy TEXT")       # eigener ntfy-Kanal (optional, kostenlos)
     if "empf" not in bcols:
         c.execute("ALTER TABLE benutzer ADD COLUMN empf TEXT DEFAULT 'alles'")   # alles | faellig | direkt
     if "mail" not in bcols:
@@ -1004,10 +1006,11 @@ def login():
 PW_FORM = """
 <header><a class="back" href="/">‹ Alle Maschinen</a><h1>Mein Konto</h1></header>
 <main>
-{% if (po_an or mail_an) and selbst %}<form class="box" method="post" autocomplete="off"><input type="hidden" name="art" value="benachrichtigung">
+{% if (po_an or ntfy_an or mail_an) and selbst %}<form class="box" method="post" autocomplete="off"><input type="hidden" name="art" value="benachrichtigung">
   <h2>Benachrichtigungen für mich</h2>
   <div class="muted">Trag ein, worüber du Fällige Kundendienste, TÜV und die Übersicht bekommen willst. Leer lassen = nichts bekommen.</div>
   {% if po_an %}<label class="f">Mein Pushover User Key <span class="muted">(aus der Pushover-App bzw. pushover.net)</span><input name="po_key" value="{{ g.user.po_key or '' }}" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true"></label>{% endif %}
+  {% if ntfy_an %}<label class="f">Mein ntfy-Kanal <span class="muted">(in der ntfy-App abonniert; nur Buchstaben, Zahlen, - und _)</span><input name="ntfy" value="{{ g.user.ntfy or '' }}" autocapitalize="off" autocorrect="off" spellcheck="false" pattern="[A-Za-z0-9_-]{1,64}" data-1p-ignore data-lpignore="true"></label>{% endif %}
   {% if mail_an %}<label class="f">Meine E-Mail-Adresse<input name="mail" value="{{ g.user.mail or '' }}" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true"></label>{% endif %}
   <button class="btn">Speichern</button>
   {% if ok == 'b' %}<div class="hint ok" id="meldung"><b>Gespeichert.</b></div>{% endif %}
@@ -1028,6 +1031,9 @@ def benachrichtigung_speichern(uid, f):
     """Nur die Felder ändern, die auch angezeigt wurden (ausgeblendete bleiben erhalten)."""
     if "po_key" in f:
         db().execute("UPDATE benutzer SET po_key=? WHERE id=?", ((f.get("po_key") or "").strip(), uid))
+    if "ntfy" in f:
+        k = (f.get("ntfy") or "").strip()
+        db().execute("UPDATE benutzer SET ntfy=? WHERE id=?", (k if ntfy_kanal_ok(k) else "", uid))
     if "mail" in f:
         mail = (f.get("mail") or "").strip()
         db().execute("UPDATE benutzer SET mail=? WHERE id=?", (mail if "@" in mail else "", uid))
@@ -1042,7 +1048,7 @@ def passwort():
         benachrichtigung_speichern(g.user["id"], f)
         db().commit()
         g.user = db().execute("SELECT * FROM benutzer WHERE id=?", (g.user["id"],)).fetchone()
-        return page(PW_FORM, fehler=None, ok="b", po_an=aktiv("po"), mail_an=aktiv("mail"), selbst=True)
+        return page(PW_FORM, fehler=None, ok="b", po_an=aktiv("po"), ntfy_an=aktiv("ntfy"), mail_an=aktiv("mail"), selbst=True)
     if request.method == "POST":
         f = request.form
         ip, jetzt, kname = request.remote_addr or "?", time.time(), g.user["name"].lower()
@@ -1063,7 +1069,7 @@ def passwort():
                 db().commit()
                 anmelden(db().execute("SELECT * FROM benutzer WHERE id=?", (g.user["id"],)).fetchone())   # … dieses bleibt angemeldet
                 ok = True
-    return page(PW_FORM, fehler=fehler, ok=ok, po_an=aktiv("po"), mail_an=aktiv("mail"),
+    return page(PW_FORM, fehler=fehler, ok=ok, po_an=aktiv("po"), ntfy_an=aktiv("ntfy"), mail_an=aktiv("mail"),
                 selbst=meta_get("selbst_eintragen", "1") != "0")
 
 BENUTZER = """
@@ -1077,12 +1083,13 @@ BENUTZER = """
       <details class="tick"><summary class="row">
         <div class="grow"><div class="t">{{u.name}}</div><div class="s">{{ 'Admin' if u.admin else 'Benutzer' }}{% if not u.admin %} · {{ 'darf löschen' if u.loeschen else 'darf nicht löschen' }} · {{ 'darf Vorlagen bearbeiten/löschen' if u.vorlagen else 'Vorlagen nur anlegen' }} · {{ 'darf drucken' if u.drucken != 0 else 'darf nicht drucken' }}{% endif %}{% if u.id == g.user.id %} · das bist du{% endif %}</div></div>
         <span class="muted">bearbeiten</span></summary>
-        {% if po_an or mail_an %}<form method="post" class="list" style="margin-top:10px" autocomplete="off"><input type="hidden" name="art" value="benachrichtigung"><input type="hidden" name="uid" value="{{u.id}}">
+        {% if po_an or ntfy_an or mail_an %}<form method="post" class="list" style="margin-top:10px" autocomplete="off"><input type="hidden" name="art" value="benachrichtigung"><input type="hidden" name="uid" value="{{u.id}}">
           {% if po_an %}<label class="f">Pushover User Key von {{u.name}}<input name="po_key" value="{{ u.po_key or '' }}" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true"></label>{% endif %}
+          {% if ntfy_an %}<label class="f">ntfy-Kanal von {{u.name}}<input name="ntfy" value="{{ u.ntfy or '' }}" autocapitalize="off" spellcheck="false" pattern="[A-Za-z0-9_-]{1,64}" data-1p-ignore data-lpignore="true"></label>{% endif %}
           {% if mail_an %}<label class="f">E-Mail von {{u.name}}<input name="mail" value="{{ u.mail or '' }}" inputmode="email" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true"></label>{% endif %}
           <label class="f">Was bekommt {{u.name}} automatisch?<select name="empf">{% for k, t in empf_arten %}<option value="{{k}}" {% if (u.empf or 'alles') == k %}selected{% endif %}>{{t}}</option>{% endfor %}</select></label>
           <button class="btn dark">Benachrichtigungen speichern</button></form>
-        {% if (po_an and u.po_key) or (mail_an and u.mail) %}<form class="senden" style="display:flex;flex-direction:column;gap:6px;margin-top:8px"><input type="hidden" name="was" value="uebersicht"><input type="hidden" name="uid" value="{{u.id}}">
+        {% if (po_an and u.po_key) or (ntfy_an and u.ntfy) or (mail_an and u.mail) %}<form class="senden" style="display:flex;flex-direction:column;gap:6px;margin-top:8px"><input type="hidden" name="was" value="uebersicht"><input type="hidden" name="uid" value="{{u.id}}">
           <button class="btn">📤 Übersicht jetzt an {{u.name}} senden</button><div class="ergebnis"></div></form>{% endif %}{% endif %}
         <form method="post" class="list" style="margin-top:10px"><input type="hidden" name="art" value="pw"><input type="hidden" name="uid" value="{{u.id}}">
           <label class="f">Neues Passwort für {{u.name}}<input type="password" name="pw" required autocomplete="new-password"></label>
@@ -1161,7 +1168,7 @@ def benutzer():
             ok = "Benutzer gelöscht."
         db().commit()
     liste = db().execute("SELECT * FROM benutzer ORDER BY name").fetchall()
-    return page(BENUTZER, liste=liste, fehler=fehler, ok=ok, po_an=aktiv("po"), mail_an=aktiv("mail"), empf_arten=EMPF_ARTEN)
+    return page(BENUTZER, liste=liste, fehler=fehler, ok=ok, po_an=aktiv("po"), ntfy_an=aktiv("ntfy"), mail_an=aktiv("mail"), empf_arten=EMPF_ARTEN)
 
 @app.route("/logout")
 def logout():
@@ -2554,10 +2561,12 @@ def vorschlaege():
 def senden_ziele():
     """Benutzer, denen man etwas direkt schicken kann (Pushover-Key bzw. E-Mail eingetragen und Kanal an)."""
     po = aktiv("po") and meta_get("po_token").strip()
+    nt = aktiv("ntfy")
     ma = aktiv("mail") and meta_get("mail_server").strip()
     out = []
-    for u in db().execute("SELECT id, name, po_key, mail FROM benutzer ORDER BY name"):
-        wege = (["Pushover"] if po and (u["po_key"] or "").strip() else []) + (["Mail"] if ma and "@" in (u["mail"] or "") else [])
+    for u in db().execute("SELECT id, name, po_key, ntfy, mail FROM benutzer ORDER BY name"):
+        wege = (["Pushover"] if po and (u["po_key"] or "").strip() else []) + (["ntfy"] if nt and ntfy_kanal_ok(u["ntfy"]) else []) \
+               + (["Mail"] if ma and "@" in (u["mail"] or "") else [])
         if wege:
             out.append({"id": u["id"], "name": u["name"], "wege": " + ".join(wege)})
     return out
@@ -2610,11 +2619,15 @@ def senden():
             po_text = "\n".join(t for _, t in faellig_liste()) or "Zurzeit ist nichts fällig. 👍"
         ok, msg = pushover(po_text, "Maschinen – " + titel, an=[u["po_key"].strip()])
         ok_irgendwo |= ok; ergebnisse.append("Pushover " + ("✓" if ok else "✗ " + msg))
+    if aktiv("ntfy") and ntfy_kanal_ok(u["ntfy"]):
+        nt_text = "\n".join(t for _, t in faellig_liste()) or "Zurzeit ist nichts fällig. 👍" if f.get("was") == "uebersicht" else text
+        ok, msg = ntfy(nt_text, "Maschinen – " + titel, an=[u["ntfy"].strip()])
+        ok_irgendwo |= ok; ergebnisse.append("ntfy " + ("✓" if ok else "✗ " + msg))
     if aktiv("mail") and "@" in (u["mail"] or "") and meta_get("mail_server").strip():
         ok, msg = mail_senden("Maschinen – " + titel, text, an=[u["mail"].strip()], anhang=f.get("was") == "uebersicht")
         ok_irgendwo |= ok; ergebnisse.append("Mail " + ("✓" if ok else "✗ " + msg))
     if not ergebnisse:
-        return jsonify(ok=False, text=f"{u['name']} hat weder Pushover noch Mail eingetragen.")
+        return jsonify(ok=False, text=f"{u['name']} hat weder Pushover, ntfy noch Mail eingetragen.")
     return jsonify(ok=ok_irgendwo, text=f"An {u['name']} gesendet: " + ", ".join(ergebnisse) if ok_irgendwo
                    else "Nicht gesendet: " + ", ".join(ergebnisse))
 
@@ -2847,6 +2860,54 @@ def _benutzer_empf(spalte, art):
     return [r[0].strip() for r in sqlite3.connect(DB).execute(
         f"SELECT {spalte} FROM benutzer WHERE {spalte} IS NOT NULL AND trim({spalte})!='' AND COALESCE(empf,'alles') IN ({','.join('?' * len(erlaubt))})",
         erlaubt)]
+
+NTFY_KANAL = _re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+def ntfy_kanal_ok(k):
+    return bool(NTFY_KANAL.fullmatch((k or "").strip()))
+
+def ntfy_empfaenger(art=None):
+    """ntfy-Kanäle: der in den Einstellungen (bekommt alles) + Kanäle der Benutzer je nach ihrer Einstellung."""
+    k = [meta_get("ntfy_kanal").strip()] + _benutzer_empf("ntfy", art)
+    return list(dict.fromkeys(x for x in k if ntfy_kanal_ok(x)))[:50]
+
+def ntfy_server():
+    s_ = (meta_get("ntfy_server") or "https://ntfy.sh").strip().rstrip("/")
+    return s_ if s_.startswith("https://") or s_.startswith("http://") else "https://ntfy.sh"
+
+def ntfy(text, titel="Maschinen", an=None):
+    """Schickt eine Nachricht über ntfy (kostenlos) an die Kanäle (an = Liste, sonst alle). Gibt (ok, Meldung) zurück."""
+    import urllib.request, json
+    kanaele = ntfy_empfaenger() if an is None else [k for k in an if ntfy_kanal_ok(k)]
+    if not kanaele:
+        return False, "ntfy ist noch nicht eingerichtet (kein Kanal eingetragen)."
+    fehler = []
+    for k in kanaele:
+        nachricht = {"topic": k, "title": titel, "message": text[:3500]}
+        if meta_get("app_url").strip():
+            nachricht["click"] = meta_get("app_url").strip()
+        req = urllib.request.Request(ntfy_server(), json.dumps(nachricht).encode(), {"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                r.read()
+        except Exception as e:
+            fehler.append(f"{k}: {e.__class__.__name__}")
+    if len(fehler) == len(kanaele):
+        return False, "Keine Verbindung zu ntfy (" + ", ".join(fehler) + ")."
+    return True, "Gesendet." + (" Nicht erreicht: " + ", ".join(fehler) if fehler else "")
+
+def push(text, titel="Maschinen", art=None, po_an=None, ntfy_an=None):
+    """Schickt über alle eingeschalteten Handy-Kanäle (Pushover und/oder ntfy). Gibt (ok, Meldung) zurück."""
+    ergebnisse, ok = [], False
+    if aktiv("po") and meta_get("po_token").strip():
+        keys = po_empfaenger(art) if po_an is None else po_an
+        if keys:
+            o, m = pushover(text, titel, an=keys); ok |= o; ergebnisse.append("Pushover " + ("✓" if o else "✗ " + m))
+    if aktiv("ntfy"):
+        kan = ntfy_empfaenger(art) if ntfy_an is None else ntfy_an
+        if kan:
+            o, m = ntfy(text, titel, an=kan); ok |= o; ergebnisse.append("ntfy " + ("✓" if o else "✗ " + m))
+    return ok, (", ".join(ergebnisse) or "Weder Pushover noch ntfy ist eingerichtet.")
 
 def po_empfaenger(art=None):
     """Pushover-Keys: der in den Einstellungen (bekommt alles) + Keys der Benutzer je nach ihrer Einstellung."""
@@ -3315,8 +3376,8 @@ def taeglich():
         if aktiv("usb") and dran("usb", 7):
             gelaufen("usb")
             ok, meldung = sichern()
-            if not ok and po_empfaenger() and aktiv("po"):
-                pushover(f"⚠️ Datensicherung hat nicht geklappt: {meldung}", "Maschinen – Sicherung")
+            if not ok:
+                push(f"⚠️ Datensicherung hat nicht geklappt: {meldung}", "Maschinen – Sicherung")
         heute = datetime.date.today()
         montag = heute.weekday() == 0
         alles = faellig_liste()
@@ -3331,8 +3392,8 @@ def taeglich():
                     if meta_get("update_gemeldet") != neu_v:          # jede neue Version nur einmal melden
                         meta_set("update_gemeldet", neu_v)
                         txt = f"Neue Version {version_de(neu_v)} ist verfügbar (installiert: {version_de(VERSION)}). In den Einstellungen auf „Jetzt aktualisieren“ tippen."
-                        if aktiv("po") and meta_get("po_user").strip():
-                            pushover(txt, "Maschinen – Update", an=[meta_get("po_user").strip()])
+                        push(txt, "Maschinen – Update", po_an=[k for k in [meta_get("po_user").strip()] if k],
+                             ntfy_an=[k for k in [meta_get("ntfy_kanal").strip()] if ntfy_kanal_ok(k)])
                         mail_an = [a for a in mail_empfaenger("uebersicht") if a in meta_get("mail_an").lower()]
                         if aktiv("mail") and mail_an:
                             mail_senden("Maschinen – Update verfügbar", txt, an=mail_an, anhang=False)
@@ -3352,30 +3413,33 @@ def taeglich():
                     kopf = f"{titel} eintragen" + (" – überfällig" if farbe == "rot" else "")
                     txt = kopf + ":\n" + "\n".join("• " + n for n in fehlt)
                     ok = False
-                    if meta_get("stand_push") == "1" and aktiv("po") and po_empfaenger("faellig"):
-                        ok |= pushover(txt, "Maschinen – Stand eintragen", an=po_empfaenger("faellig"))[0]
+                    if meta_get("stand_push") == "1":
+                        ok |= push(txt, "Maschinen – Stand eintragen", art="faellig")[0]
                     if meta_get("stand_mail") == "1" and aktiv("mail") and mail_empfaenger("faellig"):
                         ok |= mail_senden(f"Maschinen – {kopf}", txt, an=mail_empfaenger("faellig"), anhang=False)[0]
                     if ok:
                         meta_set("stand_gemeldet", schluessel)
-        # Pushover
-        po = rhythmus("po")
-        if po_empfaenger() and po and aktiv("po") and dran("po", stunde("po")):
-            gelaufen("po")
-            neu = neu_keys("po_gesendet")
-            ueber = ("woche" in po and montag) or ("monat" in po and heute.day == 1)
-            gesendet = False
-            u_an = po_empfaenger("uebersicht")
-            if ueber and alles and u_an:
-                titel = "Maschinen – " + ("Monatsübersicht" if heute.day == 1 and "monat" in po else "Wochenübersicht")
-                gesendet |= pushover("\n".join(t for _, t in alles), titel, an=u_an)[0]
-            if "neu" in po and neu:
-                # wer heute schon die Übersicht bekommt, braucht „neu fällig“ nicht extra
-                f_an = [k for k in po_empfaenger("faellig") if not (ueber and alles and k in u_an)]
-                if f_an:
-                    gesendet |= pushover("\n".join(neu), "Maschinen – neu fällig", an=f_an)[0]
-            if gesendet:
-                meta_set("po_gesendet", "|".join(k for k, _ in alles))
+        # Handy-Nachrichten: Pushover und ntfy, jeder Kanal mit eigenem Rhythmus und eigener Uhrzeit
+        for kanal, empf, sende in (("po", po_empfaenger, pushover), ("ntfy", ntfy_empfaenger, ntfy)):
+            po = rhythmus(kanal)
+            if kanal == "po" and not meta_get("po_token").strip():
+                continue
+            if empf() and po and aktiv(kanal) and dran(kanal, stunde(kanal)):
+                gelaufen(kanal)
+                neu = neu_keys(kanal + "_gesendet")
+                ueber = ("woche" in po and montag) or ("monat" in po and heute.day == 1)
+                gesendet = False
+                u_an = empf("uebersicht")
+                if ueber and alles and u_an:
+                    titel = "Maschinen – " + ("Monatsübersicht" if heute.day == 1 and "monat" in po else "Wochenübersicht")
+                    gesendet |= sende("\n".join(t for _, t in alles), titel, an=u_an)[0]
+                if "neu" in po and neu:
+                    # wer heute schon die Übersicht bekommt, braucht „neu fällig“ nicht extra
+                    f_an = [k for k in empf("faellig") if not (ueber and alles and k in u_an)]
+                    if f_an:
+                        gesendet |= sende("\n".join(neu), "Maschinen – neu fällig", an=f_an)[0]
+                if gesendet:
+                    meta_set(kanal + "_gesendet", "|".join(k for k, _ in alles))
         # E-Mail
         ma = rhythmus("mail")
         if ma and mail_empfaenger() and aktiv("mail") and dran("mail", stunde("mail")):
@@ -3403,12 +3467,14 @@ def aktiv(was):
         return v == "1"
     if was == "stand":
         return True                       # Stand-Erinnerung ist von Anfang an an
-    return bool(meta_get({"po": "po_user", "mail": "mail_server", "usb": "backup_pfad"}[was]).strip())
+    return bool(meta_get({"po": "po_user", "mail": "mail_server", "usb": "backup_pfad", "ntfy": "ntfy_kanal"}[was]).strip())
 
 def rhythmus(was):
     """Gewählte Haken: 'neu' (sobald etwas neu fällig ist), 'woche' (montags), 'monat' (am 1.)."""
     if meta_get(was + "_wann_gesetzt"):
         v = meta_get(was + "_wann")
+    elif was == "ntfy":
+        v = "neu,woche"
     else:              # alte Einstellung übernehmen
         alt = meta_get("po_rhythmus", "standard") if was == "po" else meta_get("mail_rhythmus", "aus")
         v = {"standard": "neu,woche", "wie_push": "neu,woche", "nur_neu": "neu", "woche": "woche", "monat": "monat"}.get(alt, "")
@@ -3565,18 +3631,23 @@ def einstellungen():
                 meta_set("mail_user", (f.get("mail_konto") or f.get("mail_user") or "").strip())
             meta_set("selbst_eintragen", "1" if f.get("selbst_eintragen") else "0")
             meta_set("auto_update", "1" if f.get("auto_update") else "0")
-            for was in ("po", "mail", "usb", "stand"):
+            for was in ("po", "mail", "usb", "stand", "ntfy"):
                 meta_set(was + "_aktiv", "1" if f.get(was + "_aktiv") else "0")
+            if "ntfy_kanal" in f:
+                k = (f.get("ntfy_kanal") or "").strip()
+                meta_set("ntfy_kanal", k if ntfy_kanal_ok(k) else "")
+                srv = (f.get("ntfy_server") or "").strip().rstrip("/")
+                meta_set("ntfy_server", srv if srv.startswith(("https://", "http://")) else "")
             if f.get("stand_rhythmus") in dict(STAND_RHYTHMEN):
                 meta_set("stand_rhythmus", f.get("stand_rhythmus"))
             if (f.get("stand_vorlauf") or "").strip().isdigit():
                 meta_set("stand_vorlauf", str(max(1, min(30, int(f.get("stand_vorlauf"))))))
             meta_set("stand_push", "1" if f.get("stand_push") else "0")
             meta_set("stand_mail", "1" if f.get("stand_mail") else "0")
-            for was in ("po", "mail"):
+            for was in ("po", "mail", "ntfy"):
                 if f.get(was + "_stunde", "").isdigit():
                     meta_set(was + "_stunde", f.get(was + "_stunde"))
-            for was in ("po", "mail"):
+            for was in ("po", "mail", "ntfy"):
                 meta_set(was + "_wann", ",".join(x for x in ("neu", "woche", "monat") if x in f.getlist(was + "_wann")))
                 meta_set(was + "_wann_gesetzt", "1")
             if f.get("mail_pw"):                   # leer lassen = altes Passwort behalten
@@ -3584,6 +3655,9 @@ def einstellungen():
             meldung = ("ok", "Gespeichert.")
         elif f.get("art") == "test":
             ok, txt = pushover("✅ Test von der Maschinen-App – Pushover funktioniert.")
+            meldung = ("ok" if ok else "rot", txt)
+        elif f.get("art") == "ntfytest":
+            ok, txt = ntfy("✅ Test von der Maschinen-App – ntfy funktioniert.")
             meldung = ("ok" if ok else "rot", txt)
         elif f.get("art") == "faellig":
             alles = faellig_liste()
@@ -3622,7 +3696,7 @@ def einstellungen():
                 session.clear()                  # den Benutzer gab es in der Sicherung nicht
                 return redirect("/login")
         if meldung:                       # Meldung erscheint beim Knopf, der gedrückt wurde
-            ort = {"test": "po", "faellig": "po", "update_jetzt": "update_suchen"}.get(f.get("art"), f.get("art"))
+            ort = {"test": "po", "faellig": "po", "ntfytest": "ntfy", "update_jetzt": "update_suchen"}.get(f.get("art"), f.get("art"))
             meldung = (meldung[0], meldung[1], ort)
     return page("""
 {% macro hinweis(ort) %}{% if meldung and meldung[2] == ort %}<div class="hint {{ meldung[0] }}" id="meldung">{{ meldung[1] }}</div>{% endif %}{% endmacro %}
@@ -3661,6 +3735,17 @@ def einstellungen():
       {{ hinweis('po') }}
     </div>
 
+    {{ schalter('ntfy', 'ntfy-Benachrichtigung (kostenlos)', v.ntfy_aktiv) }}
+    <div class="teil" id="teil-ntfy" {% if not v.ntfy_aktiv %}hidden{% endif %}>
+      <div class="muted">Wie Pushover, nur kostenlos: App „ntfy“ aufs Handy laden, dort „+“ tippen und einen eigenen, schwer zu erratenden Kanalnamen abonnieren (z. B. maschinen-k7f3q9). Denselben Namen hier bzw. unter „Mein Konto“ eintragen. Achtung: Wer den Kanalnamen kennt, kann mitlesen – also nichts Einfaches nehmen.</div>
+      {{ wann_haken('ntfy', v.ntfy_wann) }}
+      {{ uhrzeit('ntfy', v.ntfy_stunde) }}
+      <label class="f">Mein Kanal <span class="muted">(optional – jeder Benutzer kann unter „Mein Konto“ seinen eigenen eintragen; nur Buchstaben, Zahlen, - und _)</span><input name="ntfy_kanal" value="{{ v.ntfy_kanal }}" autocomplete="off" autocapitalize="off" spellcheck="false" pattern="[A-Za-z0-9_-]{1,64}"></label>
+      <label class="f">Server <span class="muted">(leer = ntfy.sh; nur ändern, wenn du einen eigenen ntfy-Server hast)</span><input name="ntfy_server" value="{{ v.ntfy_server }}" placeholder="https://ntfy.sh" autocomplete="off" autocapitalize="off"></label>
+      <button class="btn dark" form="f-ntfytest">Test-Nachricht</button>
+      {{ hinweis('ntfy') }}
+    </div>
+
     {{ schalter('mail', 'E-Mail-Übersicht', v.mail_aktiv) }}
     <div class="teil" id="teil-mail" {% if not v.mail_aktiv %}hidden{% endif %}>
       <div class="muted">Schickt eine Übersicht mit Fälligem, offenen Teilen und offenen Arbeiten an alle Empfänger, mit PDF im Anhang.</div>
@@ -3695,7 +3780,7 @@ def einstellungen():
       <label class="f">Wie oft?<select name="stand_rhythmus">
         {% for k, t in stand_rhythmen %}<option value="{{k}}" {% if v.stand_rhythmus == k %}selected{% endif %}>{{t}}</option>{% endfor %}</select></label>
       <label class="f">Wie viele Tage vorher erinnern?<input name="stand_vorlauf" inputmode="numeric" value="{{ v.stand_vorlauf }}"></label>
-      <label class="row" style="font-size:15px;min-height:40px;gap:10px"><input type="checkbox" name="stand_push" value="1" {% if v.stand_push %}checked{% endif %} style="width:22px;height:22px"> Zusätzlich per Pushover erinnern</label>
+      <label class="row" style="font-size:15px;min-height:40px;gap:10px"><input type="checkbox" name="stand_push" value="1" {% if v.stand_push %}checked{% endif %} style="width:22px;height:22px"> Zusätzlich aufs Handy (Pushover / ntfy)</label>
       <label class="row" style="font-size:15px;min-height:40px;gap:10px"><input type="checkbox" name="stand_mail" value="1" {% if v.stand_mail %}checked{% endif %} style="width:22px;height:22px"> Zusätzlich per E-Mail erinnern</label>
       <div class="muted">Kommt einmal, wenn der Hinweis blau wird, und noch einmal, wenn er rot wird – an alle, die Fälliges bekommen, und nur, solange noch Maschinen fehlen.</div>
     </div>
@@ -3755,6 +3840,7 @@ def einstellungen():
   </form>
   <form method="post" id="f-update"><input type="hidden" name="art" value="update_jetzt"></form>
   <form method="post" id="f-test"><input type="hidden" name="art" value="test"></form>
+  <form method="post" id="f-ntfytest"><input type="hidden" name="art" value="ntfytest"></form>
   <form method="post" id="f-mailtest"><input type="hidden" name="art" value="mailtest"></form>
   <form method="post" id="f-sichern"><input type="hidden" name="art" value="sichern"></form>
   <script>
@@ -3764,7 +3850,8 @@ def einstellungen():
   </script>
 </main>""", meldung=meldung, z=zert_info(), zhost=app_host(), zbefehle=(zert_befehle(app_host()) if app_host() else ""), heute=datetime.date.today(), sicherungen=sicherungen_liste(), version=VERSION, version_de=version_de, version_zahl=version_zahl, v=dict({k: meta_get(k) for k in ("betrieb", "update_url", "update_neu", "po_user", "backup_pfad", "app_url", "backup_status",
                                          "mail_server", "mail_port", "mail_user", "mail_von", "mail_an")},
-                     mail_pw_da=bool(meta_get("mail_pw")), po_token_da=bool(meta_get("po_token")), po_wann=rhythmus("po"), mail_wann=rhythmus("mail"),
+                     mail_pw_da=bool(meta_get("mail_pw")), po_token_da=bool(meta_get("po_token")), po_wann=rhythmus("po"), mail_wann=rhythmus("mail"), ntfy_wann=rhythmus("ntfy"), ntfy_aktiv=aktiv("ntfy"),
+                     ntfy_stunde=stunde("ntfy"), ntfy_kanal=meta_get("ntfy_kanal"), ntfy_server=meta_get("ntfy_server"),
                      po_aktiv=aktiv("po"), mail_aktiv=aktiv("mail"), usb_aktiv=aktiv("usb"),
                      po_stunde=stunde("po"), mail_stunde=stunde("mail"), stand_aktiv=aktiv("stand"),
                      stand_rhythmus=meta_get("stand_rhythmus") or "jahr", stand_vorlauf=meta_get("stand_vorlauf") or "7", stand_push=meta_get("stand_push") == "1", stand_mail=meta_get("stand_mail") == "1", selbst_eintragen=meta_get("selbst_eintragen", "1") != "0",
