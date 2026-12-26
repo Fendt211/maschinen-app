@@ -55,7 +55,7 @@ def pw_veraltet(gespeichert):
             return True
     return True
 
-VERSION = "2026.12.23-66"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
+VERSION = "2026.12.26-67"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -3338,6 +3338,26 @@ def taeglich():
                             mail_senden("Maschinen – Update verfügbar", txt, an=mail_an, anhang=False)
             except Exception:
                 pass                                    # kein Internet o. Ä. – morgen wieder
+        # Stand-Erinnerung zusätzlich per Pushover/Mail (je Zeitraum einmal blau, einmal rot)
+        se = stand_erinnerung(heute)
+        if se and (meta_get("stand_push") == "1" or meta_get("stand_mail") == "1") and dran("standmeldung", stunde("po")):
+            gelaufen("standmeldung")
+            ab, farbe, titel = se
+            schluessel = f"{titel}|{farbe}"
+            if meta_get("stand_gemeldet") != schluessel:
+                fehlt = [m["name"] for m in db().execute("SELECT * FROM maschine ORDER BY name COLLATE NOCASE")
+                         if m["kategorie"] in MIT_ZAEHLER and not db().execute(
+                             "SELECT 1 FROM stunden WHERE maschine_id=? AND datum>=?", (m["id"], ab.isoformat())).fetchone()]
+                if fehlt:
+                    kopf = f"{titel} eintragen" + (" – überfällig" if farbe == "rot" else "")
+                    txt = kopf + ":\n" + "\n".join("• " + n for n in fehlt)
+                    ok = False
+                    if meta_get("stand_push") == "1" and aktiv("po") and po_empfaenger("faellig"):
+                        ok |= pushover(txt, "Maschinen – Stand eintragen", an=po_empfaenger("faellig"))[0]
+                    if meta_get("stand_mail") == "1" and aktiv("mail") and mail_empfaenger("faellig"):
+                        ok |= mail_senden(f"Maschinen – {kopf}", txt, an=mail_empfaenger("faellig"), anhang=False)[0]
+                    if ok:
+                        meta_set("stand_gemeldet", schluessel)
         # Pushover
         po = rhythmus("po")
         if po_empfaenger() and po and aktiv("po") and dran("po", stunde("po")):
@@ -3551,6 +3571,8 @@ def einstellungen():
                 meta_set("stand_rhythmus", f.get("stand_rhythmus"))
             if (f.get("stand_vorlauf") or "").strip().isdigit():
                 meta_set("stand_vorlauf", str(max(1, min(30, int(f.get("stand_vorlauf"))))))
+            meta_set("stand_push", "1" if f.get("stand_push") else "0")
+            meta_set("stand_mail", "1" if f.get("stand_mail") else "0")
             for was in ("po", "mail"):
                 if f.get(was + "_stunde", "").isdigit():
                     meta_set(was + "_stunde", f.get(was + "_stunde"))
@@ -3673,6 +3695,9 @@ def einstellungen():
       <label class="f">Wie oft?<select name="stand_rhythmus">
         {% for k, t in stand_rhythmen %}<option value="{{k}}" {% if v.stand_rhythmus == k %}selected{% endif %}>{{t}}</option>{% endfor %}</select></label>
       <label class="f">Wie viele Tage vorher erinnern?<input name="stand_vorlauf" inputmode="numeric" value="{{ v.stand_vorlauf }}"></label>
+      <label class="row" style="font-size:15px;min-height:40px;gap:10px"><input type="checkbox" name="stand_push" value="1" {% if v.stand_push %}checked{% endif %} style="width:22px;height:22px"> Zusätzlich per Pushover erinnern</label>
+      <label class="row" style="font-size:15px;min-height:40px;gap:10px"><input type="checkbox" name="stand_mail" value="1" {% if v.stand_mail %}checked{% endif %} style="width:22px;height:22px"> Zusätzlich per E-Mail erinnern</label>
+      <div class="muted">Kommt einmal, wenn der Hinweis blau wird, und noch einmal, wenn er rot wird – an alle, die Fälliges bekommen, und nur, solange noch Maschinen fehlen.</div>
     </div>
 
     {{ schalter('usb', 'Sicherung auf USB-Stick', v.usb_aktiv) }}
@@ -3742,7 +3767,7 @@ def einstellungen():
                      mail_pw_da=bool(meta_get("mail_pw")), po_token_da=bool(meta_get("po_token")), po_wann=rhythmus("po"), mail_wann=rhythmus("mail"),
                      po_aktiv=aktiv("po"), mail_aktiv=aktiv("mail"), usb_aktiv=aktiv("usb"),
                      po_stunde=stunde("po"), mail_stunde=stunde("mail"), stand_aktiv=aktiv("stand"),
-                     stand_rhythmus=meta_get("stand_rhythmus") or "jahr", stand_vorlauf=meta_get("stand_vorlauf") or "7", selbst_eintragen=meta_get("selbst_eintragen", "1") != "0",
+                     stand_rhythmus=meta_get("stand_rhythmus") or "jahr", stand_vorlauf=meta_get("stand_vorlauf") or "7", stand_push=meta_get("stand_push") == "1", stand_mail=meta_get("stand_mail") == "1", selbst_eintragen=meta_get("selbst_eintragen", "1") != "0",
                      auto_update=meta_get("auto_update", "1") != "0"),
                 stand_rhythmen=STAND_RHYTHMEN)
 
