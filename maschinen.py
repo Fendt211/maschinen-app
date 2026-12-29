@@ -55,7 +55,7 @@ def pw_veraltet(gespeichert):
             return True
     return True
 
-VERSION = "2026.12.29-71"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
+VERSION = "2026.12.29-72"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -1270,7 +1270,7 @@ def index():
   {% endfor %}
   {% if januar_offen %}
   <div class="hint {{ 'rot' if erinnerung == 'rot' else 'info' }}"><b>{{jahr_vorher}} eintragen{% if erinnerung == 'rot' %} – überfällig{% endif %}</b>
-    <span>Noch bei {{ januar_offen|length }} {{ 'Maschine' if januar_offen|length == 1 else 'Maschinen' }} offen – erkennbar am <span class="stand-i {{ 'rot' if erinnerung == 'rot' }}" style="vertical-align:middle">{{ '!' if erinnerung == 'rot' else 'i' }}</span> in der Liste.</span></div>
+    <span>Noch bei {{ januar_offen|length }} {{ 'Maschine' if januar_offen|length == 1 else 'Maschinen' }} offen.</span></div>
   {% endif %}
   {% for titel, liste in gruppen %}{% if liste %}
   <div class="list">
