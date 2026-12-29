@@ -55,7 +55,7 @@ def pw_veraltet(gespeichert):
             return True
     return True
 
-VERSION = "2026.12.29-70"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
+VERSION = "2026.12.29-71"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -299,6 +299,8 @@ label.f{display:flex;flex-direction:column;gap:5px;font-size:14px;font-weight:60
 .btn.dark{background:var(--dunkelknopf)}
 .btn.plus{background:#E8A33D;color:var(--fg);width:46px;height:46px;font-size:24px;padding:0;border-radius:50%}
 .bild{width:50px;height:50px;flex-shrink:0;display:block}
+.stand-i{display:inline-flex;align-items:center;justify-content:center;flex:none;width:24px;height:24px;border-radius:50%;background:#2F6FB5;color:#fff;font:italic 700 15px/1 Georgia,serif}
+.stand-i.rot{background:#C0392B;font:700 16px/1 -apple-system,system-ui,sans-serif}
 .foto-symbol{border-radius:50%;object-fit:cover;border:3px solid rgb(98,122,100);box-sizing:border-box;background:rgb(33,44,48)}
 .ico{width:46px;height:46px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex-shrink:0;background:#1F4A2A;color:#7CC47F}
 .ico svg{width:28px;height:28px}
@@ -1268,7 +1270,7 @@ def index():
   {% endfor %}
   {% if januar_offen %}
   <div class="hint {{ 'rot' if erinnerung == 'rot' else 'info' }}"><b>{{jahr_vorher}} eintragen{% if erinnerung == 'rot' %} – überfällig{% endif %}</b>
-    <span>Noch offen: {% for m in januar_offen %}<a href="/m/{{m.id}}#stunden" style="text-decoration:underline">{{m.name}}</a>{{ ", " if not loop.last }}{% endfor %}</span></div>
+    <span>Noch bei {{ januar_offen|length }} {{ 'Maschine' if januar_offen|length == 1 else 'Maschinen' }} offen – erkennbar am <span class="stand-i {{ 'rot' if erinnerung == 'rot' }}" style="vertical-align:middle">{{ '!' if erinnerung == 'rot' else 'i' }}</span> in der Liste.</span></div>
   {% endif %}
   {% for titel, liste in gruppen %}{% if liste %}
   <div class="list">
@@ -1280,6 +1282,7 @@ def index():
         <div class="t">{{m.name}}</div>
         <div class="s">{{ untertitel(m, w[m.id]) }}</div>
       </div>
+      {% if m.id in stand_offen_ids %}<span class="stand-i {{ 'rot' if erinnerung == 'rot' }}" title="{{jahr_vorher}} noch eintragen" aria-label="{{jahr_vorher}} noch eintragen">{{ '!' if erinnerung == 'rot' else 'i' }}</span>{% endif %}
       {% if m.offen or m.arb_offen %}<div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex:none">
         {% if m.offen %}<span class="badge bestellt">{{m.offen}} {{ 'Teil' if m.offen==1 else 'Teile' }} offen</span>{% endif %}
         {% if m.arb_offen %}<span class="badge bestellt">{{m.arb_offen}} {{ 'Arbeit' if m.arb_offen==1 else 'Arbeiten' }} offen</span>{% endif %}
@@ -1324,7 +1327,7 @@ def index():
     <a href="/einstellungen" style="color:var(--muted);font-size:14px;padding:8px">Einstellungen</a>{% endif %}
     <a href="/logout" style="color:var(--muted);font-size:14px;padding:8px">Abmelden</a></div>
 </main>""", rows=rows, gruppen=gruppen, q=q, betrieb=meta_get("betrieb").strip(), treffer_arb=treffer_arb, treffer_teil=treffer_teil, offen_gesamt=offen_gesamt, kennung=kennung,
-                w=w, faellig=faellig, tuev_liste=tuev_liste, arbeiten_offen=arbeiten_offen, untertitel=untertitel, januar_offen=januar_offen, jahr_vorher=jahr_vorher, erinnerung=erinnerung, std=std,
+                w=w, faellig=faellig, tuev_liste=tuev_liste, arbeiten_offen=arbeiten_offen, untertitel=untertitel, januar_offen=januar_offen, stand_offen_ids={m["id"] for m in januar_offen}, jahr_vorher=jahr_vorher, erinnerung=erinnerung, std=std,
                 update_da=(version_de(meta_get("update_neu")) if g.user["admin"] and meta_get("update_neu")
                            and version_zahl(meta_get("update_neu")) > version_zahl(VERSION) else ""))
 
