@@ -55,7 +55,7 @@ def pw_veraltet(gespeichert):
             return True
     return True
 
-VERSION = "2026.12.29-72"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
+VERSION = "2026.12.29-73"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -1282,11 +1282,11 @@ def index():
         <div class="t">{{m.name}}</div>
         <div class="s">{{ untertitel(m, w[m.id]) }}</div>
       </div>
-      {% if m.id in stand_offen_ids %}<span class="stand-i {{ 'rot' if erinnerung == 'rot' }}" title="{{jahr_vorher}} noch eintragen" aria-label="{{jahr_vorher}} noch eintragen">{{ '!' if erinnerung == 'rot' else 'i' }}</span>{% endif %}
       {% if m.offen or m.arb_offen %}<div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex:none">
         {% if m.offen %}<span class="badge bestellt">{{m.offen}} {{ 'Teil' if m.offen==1 else 'Teile' }} offen</span>{% endif %}
         {% if m.arb_offen %}<span class="badge bestellt">{{m.arb_offen}} {{ 'Arbeit' if m.arb_offen==1 else 'Arbeiten' }} offen</span>{% endif %}
       </div>{% endif %}
+      {% if m.id in stand_offen_ids %}<span class="stand-i {{ 'rot' if erinnerung == 'rot' }}" title="{{jahr_vorher}} noch eintragen" aria-label="{{jahr_vorher}} noch eintragen">{{ '!' if erinnerung == 'rot' else 'i' }}</span>{% endif %}
     </a>
     {% endfor %}
   </div>
