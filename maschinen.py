@@ -55,7 +55,7 @@ def pw_veraltet(gespeichert):
             return True
     return True
 
-VERSION = "2026.12.29-69"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
+VERSION = "2026.12.29-70"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -1975,6 +1975,9 @@ def maschine(mid):
             erledigt_ = db().execute("SELECT datum FROM stunden WHERE maschine_id=? AND datum>=? ORDER BY datum DESC LIMIT 1",
                                      (mid, ab_.isoformat())).fetchone()
             stand_hinweis = {"titel": titel_, "farbe": "ok" if erledigt_ else farbe_, "datum": erledigt_[0] if erledigt_ else None}
+            # Grün nur am Tag des Eintragens – danach heißt „kein Hinweis“: erledigt
+            if erledigt_ and erledigt_[0] < datetime.date.today().isoformat():
+                stand_hinweis = None
     einsatz_jahr = request.args.get("ej") or str(datetime.date.today().year)
     einsatz_jahre = [r[0] for r in db().execute(
         "SELECT DISTINCT substr(ende_datum,1,4) FROM einsatz WHERE maschine_id=? AND ende IS NOT NULL ORDER BY 1 DESC", (mid,))]
