@@ -55,7 +55,7 @@ def pw_veraltet(gespeichert):
             return True
     return True
 
-VERSION = "2026.12.26-68"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
+VERSION = "2026.12.29-69"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -1966,6 +1966,15 @@ def maschine(mid):
     stunden_liste = db().execute("SELECT * FROM stunden WHERE maschine_id=? ORDER BY datum DESC, id DESC LIMIT 5",
                                  (mid,)).fetchall()
     einsatz_laeuft = db().execute("SELECT * FROM einsatz WHERE maschine_id=? AND ende IS NULL", (mid,)).fetchone()
+    # Stand-Erinnerung nur für diese Maschine: offen (blau/rot) oder schon eingetragen (grün)
+    stand_hinweis = None
+    if m["kategorie"] in MIT_ZAEHLER:
+        se = stand_erinnerung(datetime.date.today())
+        if se:
+            ab_, farbe_, titel_ = se
+            erledigt_ = db().execute("SELECT datum FROM stunden WHERE maschine_id=? AND datum>=? ORDER BY datum DESC LIMIT 1",
+                                     (mid, ab_.isoformat())).fetchone()
+            stand_hinweis = {"titel": titel_, "farbe": "ok" if erledigt_ else farbe_, "datum": erledigt_[0] if erledigt_ else None}
     einsatz_jahr = request.args.get("ej") or str(datetime.date.today().year)
     einsatz_jahre = [r[0] for r in db().execute(
         "SELECT DISTINCT substr(ende_datum,1,4) FROM einsatz WHERE maschine_id=? AND ende IS NOT NULL ORDER BY 1 DESC", (mid,))]
@@ -2034,6 +2043,8 @@ def maschine(mid):
   {% endif %}
   {% if box %}
   <div class="box" style="background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:10px" id="stunden">
+    {% if stand_hinweis %}{% if stand_hinweis.farbe == 'ok' %}<div class="hint ok"><b>✓ {{ stand_hinweis.titel }} eingetragen</b><span>am {{ stand_hinweis.datum|datum }}</span></div>
+    {% else %}<div class="hint {{ 'rot' if stand_hinweis.farbe == 'rot' else 'info' }}"><b>{{ stand_hinweis.titel }} eintragen{% if stand_hinweis.farbe == 'rot' %} – überfällig{% endif %}</b><span>Unten auf „{{ 'Kilometer' if car else 'Stunden' }} aktualisieren“ tippen. Ist der Stand gleich geblieben, einfach denselben noch einmal eintragen.</span></div>{% endif %}{% endif %}
     {% if zaehler %}<div class="row between" style="align-items:flex-end">
       <div><div class="label">Aktueller Stand</div><div style="font-size:26px;font-weight:700">{{ std(w.aktuell) }} {{U}}</div>
         {% if km_akt %}<div style="font-size:17px;font-weight:600;color:var(--muted)">{{ std(km_akt.km) }} km <span class="muted">({{ km_akt.datum|datum }})</span></div>{% endif %}</div>
@@ -2369,7 +2380,7 @@ document.querySelectorAll('.aktionen button').forEach(function(k){
   }});
 })();
 </script>""", m=m, reps=reps, offen=offen, teile=teile, status=STATUS, w=w, jahre=jahre, std=std,
-        stunden_liste=stunden_liste, einsatz_laeuft=einsatz_laeuft, einsatz_summe=einsatz_summe, einsatz_liste=einsatz_liste,
+        stunden_liste=stunden_liste, stand_hinweis=stand_hinweis, einsatz_laeuft=einsatz_laeuft, einsatz_summe=einsatz_summe, einsatz_liste=einsatz_liste,
         einsatz_namen=einsatz_namen, einsatz_jahr=einsatz_jahr, einsatz_jahre=einsatz_jahre, zahl=zahl, wl=wl, kd_teile=kd_teile, alter=alter, kategorien=KATEGORIEN, vorlagen=vorlagen, teile_je=teile_je, ziele=senden_ziele(), punkte_liste=punkte_liste, checklisten=checklisten, punkte=punkte, fotos=fotos,
         km_akt=km_aktuell(mid) if m["kategorie"] == "selbst" else None, tuev=tuev_status(m), tuev_vorschlag=tuev_vorschlag(m),
         car=m["kategorie"] == "fzg", U="km" if m["kategorie"] == "fzg" else "Std.",
