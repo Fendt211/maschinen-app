@@ -55,7 +55,7 @@ def pw_veraltet(gespeichert):
             return True
     return True
 
-VERSION = "2026.12.29-73"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
+VERSION = "2026.12.29-74"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -300,7 +300,8 @@ label.f{display:flex;flex-direction:column;gap:5px;font-size:14px;font-weight:60
 .btn.plus{background:#E8A33D;color:var(--fg);width:46px;height:46px;font-size:24px;padding:0;border-radius:50%}
 .bild{width:50px;height:50px;flex-shrink:0;display:block}
 .stand-i{display:inline-flex;align-items:center;justify-content:center;flex:none;width:24px;height:24px;border-radius:50%;background:#2F6FB5;color:#fff;font:italic 700 15px/1 Georgia,serif}
-.stand-i.rot{background:#C0392B;font:700 16px/1 -apple-system,system-ui,sans-serif}
+.stand-i.si-warn{background:#D98A00;font:700 16px/1 -apple-system,system-ui,sans-serif}
+.stand-i.si-rot{background:#C0392B;font:700 16px/1 -apple-system,system-ui,sans-serif}
 .foto-symbol{border-radius:50%;object-fit:cover;border:3px solid rgb(98,122,100);box-sizing:border-box;background:rgb(33,44,48)}
 .ico{width:46px;height:46px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex-shrink:0;background:#1F4A2A;color:#7CC47F}
 .ico svg{width:28px;height:28px}
@@ -1222,6 +1223,21 @@ def index():
                     (m["id"], ab.isoformat())).fetchone():
                 januar_offen.append(m)
 
+    # Symbol hinten an jeder Maschine: rot ! (abgelaufen/überfällig) > orange ! (fällig) > blau i (Stand eintragen)
+    zeichen, rang = {}, {"info": 1, "warn": 2, "rot": 3}
+    def merken(mid_, klasse, text):
+        z = zeichen.setdefault(mid_, {"klasse": klasse, "gruende": []})
+        z["gruende"].append(text)
+        if rang[klasse] > rang[z["klasse"]]:
+            z["klasse"] = klasse
+    for m, _ in faellig:
+        merken(m["id"], "warn", "Kundendienst fällig")
+    for m, t in tuev_liste:
+        merken(m["id"], "rot" if t["klasse"] == "rot" else "warn", t["titel"])
+    for m in januar_offen:
+        merken(m["id"], "rot" if erinnerung == "rot" else "info", f"{jahr_vorher} eintragen")
+    for z in zeichen.values():
+        z["text"] = " · ".join(z["gruende"])
     return page("""
 <header>
   {% if update_da %}<a href="/einstellungen#updates" title="Version {{update_da}}" style="align-self:flex-start;display:inline-block;background:#F5C518;color:#3A2E00;font-size:13px;font-weight:600;border-radius:999px;padding:3px 12px;text-decoration:none;margin-bottom:2px">⬆︎ Update verfügbar</a>{% endif %}
@@ -1262,12 +1278,12 @@ def index():
   </script>
 </header>
 <main>
-  {% for m, ww in faellig %}
-  <a class="hint warn" href="/m/{{m.id}}" style="padding-left:60px;position:relative"><img src="/bild/wartung.png?v=18" alt="" style="position:absolute;left:8px;top:50%;transform:translateY(-50%);width:42px;height:42px"><b>Kundendienst fällig</b><span>{{m.name}} · {% if ww.faellig_std %}fällig bei {{ std(ww.naechster) }}{{ ' km' if m.kategorie=='fzg' else ' Std.' }}, Stand jetzt {{ std(ww.aktuell) }}{% elif ww.tage_rest == 0 %}fällig heute ({{ ww.datum_faellig.isoformat()|datum }}){% else %}fällig seit {{ ww.datum_faellig.isoformat()|datum }}{% endif %}</span></a>
-  {% endfor %}
-  {% for m, t in tuev_liste %}
-  <a class="hint {{ t.klasse }}" href="/m/{{m.id}}#tuev"><b>{{ t.titel }}</b><span>{{m.name}}{% if m.kennzeichen %} · {{m.kennzeichen}}{% endif %} · {{ t.text }}</span></a>
-  {% endfor %}
+  {% if faellig %}
+  <div class="hint warn" style="padding-left:60px;position:relative"><img src="/bild/wartung.png?v=18" alt="" style="position:absolute;left:8px;top:50%;transform:translateY(-50%);width:42px;height:42px"><b>Kundendienst fällig</b><span>Bei {{ faellig|length }} {{ 'Maschine' if faellig|length == 1 else 'Maschinen' }}.</span></div>
+  {% endif %}
+  {% set tuev_rot = tuev_liste|selectattr('1.klasse', 'equalto', 'rot')|list %}{% set tuev_bald = tuev_liste|rejectattr('1.klasse', 'equalto', 'rot')|list %}
+  {% if tuev_rot %}<div class="hint rot"><b>TÜV abgelaufen</b><span>Bei {{ tuev_rot|length }} {{ 'Fahrzeug' if tuev_rot|length == 1 else 'Fahrzeugen' }}.</span></div>{% endif %}
+  {% if tuev_bald %}<div class="hint warn"><b>TÜV bald fällig</b><span>Bei {{ tuev_bald|length }} {{ 'Fahrzeug' if tuev_bald|length == 1 else 'Fahrzeugen' }}.</span></div>{% endif %}
   {% if januar_offen %}
   <div class="hint {{ 'rot' if erinnerung == 'rot' else 'info' }}"><b>{{jahr_vorher}} eintragen{% if erinnerung == 'rot' %} – überfällig{% endif %}</b>
     <span>Noch bei {{ januar_offen|length }} {{ 'Maschine' if januar_offen|length == 1 else 'Maschinen' }} offen.</span></div>
@@ -1286,7 +1302,7 @@ def index():
         {% if m.offen %}<span class="badge bestellt">{{m.offen}} {{ 'Teil' if m.offen==1 else 'Teile' }} offen</span>{% endif %}
         {% if m.arb_offen %}<span class="badge bestellt">{{m.arb_offen}} {{ 'Arbeit' if m.arb_offen==1 else 'Arbeiten' }} offen</span>{% endif %}
       </div>{% endif %}
-      {% if m.id in stand_offen_ids %}<span class="stand-i {{ 'rot' if erinnerung == 'rot' }}" title="{{jahr_vorher}} noch eintragen" aria-label="{{jahr_vorher}} noch eintragen">{{ '!' if erinnerung == 'rot' else 'i' }}</span>{% endif %}
+      {% set z = zeichen.get(m.id) %}{% if z %}<span class="stand-i si-{{ z.klasse }}" title="{{ z.text }}" aria-label="{{ z.text }}">{{ 'i' if z.klasse == 'info' else '!' }}</span>{% endif %}
     </a>
     {% endfor %}
   </div>
@@ -1327,7 +1343,7 @@ def index():
     <a href="/einstellungen" style="color:var(--muted);font-size:14px;padding:8px">Einstellungen</a>{% endif %}
     <a href="/logout" style="color:var(--muted);font-size:14px;padding:8px">Abmelden</a></div>
 </main>""", rows=rows, gruppen=gruppen, q=q, betrieb=meta_get("betrieb").strip(), treffer_arb=treffer_arb, treffer_teil=treffer_teil, offen_gesamt=offen_gesamt, kennung=kennung,
-                w=w, faellig=faellig, tuev_liste=tuev_liste, arbeiten_offen=arbeiten_offen, untertitel=untertitel, januar_offen=januar_offen, stand_offen_ids={m["id"] for m in januar_offen}, jahr_vorher=jahr_vorher, erinnerung=erinnerung, std=std,
+                w=w, faellig=faellig, tuev_liste=tuev_liste, arbeiten_offen=arbeiten_offen, untertitel=untertitel, januar_offen=januar_offen, zeichen=zeichen, jahr_vorher=jahr_vorher, erinnerung=erinnerung, std=std,
                 update_da=(version_de(meta_get("update_neu")) if g.user["admin"] and meta_get("update_neu")
                            and version_zahl(meta_get("update_neu")) > version_zahl(VERSION) else ""))
 
