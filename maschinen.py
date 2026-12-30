@@ -55,7 +55,7 @@ def pw_veraltet(gespeichert):
             return True
     return True
 
-VERSION = "2026.12.29-74"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
+VERSION = "2026.12.30-75"   # Datum, dahinter fortlaufende Nummer aller Versionen (zählt immer weiter, auch über Tage)
 UPDATE_QUELLE = "https://raw.githubusercontent.com/Fendt211/maschinen-app/main"   # hier liegen neue Versionen    # bei jeder neuen Version hochzählen – daran erkennt „Nach Update suchen“ neue Versionen
 HIER = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
@@ -131,6 +131,8 @@ def init_db():
         c.execute("ALTER TABLE reparatur ADD COLUMN art TEXT DEFAULT 'arbeit'")
     c.execute("CREATE TABLE IF NOT EXISTS stunden(id INTEGER PRIMARY KEY, maschine_id INT, datum TEXT, stand REAL)")
     c.execute("CREATE TABLE IF NOT EXISTS wechsel(id INTEGER PRIMARY KEY, maschine_id INT, name TEXT)")
+    if "typ" not in [r[1] for r in c.execute("PRAGMA table_info(wechsel)")]:
+        c.execute("ALTER TABLE wechsel ADD COLUMN typ TEXT")         # Typenbezeichnung, z. B. Filternummer oder Ölsorte
     # Einsätze: welche Arbeit (z. B. Laub schneiden) wie viele Betriebsstunden gebraucht hat (Stand Beginn -> Stand Ende)
     c.execute("""CREATE TABLE IF NOT EXISTS einsatz(id INTEGER PRIMARY KEY, maschine_id INT, arbeit TEXT,
                  start_datum TEXT, start REAL, ende_datum TEXT, ende REAL, von TEXT)""")
@@ -164,6 +166,8 @@ def init_db():
     # Kilometer bei Selbstfahrenden (z. B. Quad) – eigener Zähler neben den Stunden
     if "rep_id" not in [r[1] for r in c.execute("PRAGMA table_info(teil)")]:
         c.execute("ALTER TABLE teil ADD COLUMN rep_id INT")      # Teil gehört zu einer Arbeit (optional)
+    if "wechsel_id" not in [r[1] for r in c.execute("PRAGMA table_info(teil)")]:
+        c.execute("ALTER TABLE teil ADD COLUMN wechsel_id INT")  # aus einer Wechsel-Zeile übernommen (Filter, Öl …)
     # Fotos zu Arbeiten (Dateien im Ordner fotos/ neben der App)
     c.execute("CREATE TABLE IF NOT EXISTS foto(id INTEGER PRIMARY KEY, rep_id INT, datei TEXT, datum TEXT, von TEXT)")
     c.execute("CREATE TABLE IF NOT EXISTS km_stand(id INTEGER PRIMARY KEY, maschine_id INT, datum TEXT, km REAL, von TEXT)")
@@ -1477,6 +1481,7 @@ def oel_speichern(mid, kategorie):
     elif o and darf_loeschen():
         db().execute("DELETE FROM wechsel WHERE id=?", (o["id"],))
         db().execute("UPDATE reparatur SET wechsel_id=NULL WHERE wechsel_id=?", (o["id"],))
+        db().execute("UPDATE teil SET wechsel_id=NULL WHERE wechsel_id=?", (o["id"],))
 
 def datum_feld(name):
     v = (request.form.get(name) or "").strip()
@@ -1861,12 +1866,25 @@ def maschine(mid):
                 db().execute("""INSERT INTO reparatur(maschine_id,datum,stand,beschreibung,erledigt,art,wechsel_id)
                                 VALUES(?,?,?,?,1,'wechsel',?)""",
                              (mid, f.get("datum") or heute, std(z) if z is not None else "", x["name"] + " gewechselt", x["id"]))
+        elif art == "wechsel_teil":    # Filter/Öl mit einem Tipp in die Teileliste (nur, wenn er dort nicht schon offen ist)
+            x = db().execute("SELECT * FROM wechsel WHERE id=? AND maschine_id=?", (f.get("wid"), mid)).fetchone()
+            if x and not db().execute("SELECT 1 FROM teil WHERE wechsel_id=? AND maschine_id=? AND status!='erhalten'",
+                                      (x["id"], mid)).fetchone():
+                typ, oel = (x["typ"] or "").strip(), x["name"].lower().endswith("öl")
+                # Öl: Sorte gehört zum Namen („Motoröl 10W-40“), Filter & Co.: Bezeichnung ist die Teilenummer
+                db().execute("INSERT INTO teil(maschine_id,name,nummer,lieferant,status,wechsel_id) VALUES(?,?,?,'','benötigt',?)",
+                             (mid, f"{x['name']} {typ}".strip() if oel else x["name"], "" if oel else typ, x["id"]))
+        elif art == "wechsel_typ":     # Typenbezeichnung der Wechsel-Zeile (leer = wieder entfernen)
+            db().execute("UPDATE wechsel SET typ=? WHERE id=? AND maschine_id=?",
+                         ((f.get("typ") or "").strip()[:80], f.get("wid"), mid))
         elif art == "wechsel_neu":
             if f.get("name", "").strip():
-                db().execute("INSERT INTO wechsel(maschine_id,name) VALUES(?,?)", (mid, f["name"].strip()))
+                db().execute("INSERT INTO wechsel(maschine_id,name,typ) VALUES(?,?,?)",
+                             (mid, f["name"].strip(), (f.get("typ") or "").strip()[:80]))
         elif art == "wechsel_del":
             db().execute("DELETE FROM wechsel WHERE id=? AND maschine_id=?", (f["wid"], mid))
             db().execute("UPDATE reparatur SET wechsel_id=NULL WHERE wechsel_id=?", (f["wid"],))
+            db().execute("UPDATE teil SET wechsel_id=NULL WHERE wechsel_id=? AND maschine_id=?", (f["wid"], mid))
         elif art == "stunden_del":
             db().execute("DELETE FROM stunden WHERE id=? AND maschine_id=?", (f["sid"], mid))
         elif art == "einsatz_start":   # Arbeit beginnen: Name + Stundenstand am Anfang
@@ -1970,7 +1988,9 @@ def maschine(mid):
         last = db().execute("""SELECT * FROM reparatur WHERE wechsel_id=? AND erledigt=1
                                ORDER BY datum DESC, id DESC LIMIT 1""", (x["id"],)).fetchone()
         ls = zahl(last["stand"]) if last else None
-        wl.append({"id": x["id"], "name": x["name"], "last": last, "stand": ls,
+        wl.append({"id": x["id"], "name": x["name"], "typ": x["typ"] or "",
+                   "teil": db().execute("SELECT id, status FROM teil WHERE wechsel_id=? AND maschine_id=? AND status!='erhalten'",
+                                        (x["id"], mid)).fetchone(), "last": last, "stand": ls,
                    "her": w["aktuell"] - ls if (ls is not None and w["aktuell"] is not None) else None})
     vorlagen = db().execute("SELECT * FROM vorlage ORDER BY name").fetchall()
     checklisten = db().execute("SELECT * FROM checkliste ORDER BY name").fetchall()
@@ -2030,7 +2050,7 @@ def maschine(mid):
         <label class="f">Datum<input type="date" name="datum" value="{{heute}}" required></label>
         {% if zaehler %}<label class="f">{{SL}} beim Kundendienst<input name="stand" inputmode="decimal" required placeholder="{{ 'Kilometer' if car else 'Stunden' }} eingeben"></label>{% endif %}
         {% if wl %}<div style="font-size:14px;font-weight:600">Mitgewechselt?</div>
-        {% for x in wl %}<label class="row" style="min-height:40px;font-size:15px"><input type="checkbox" name="w" value="{{x.id}}" style="width:22px;height:22px" {% if x.name == 'Motoröl' %}checked{% endif %}> {{x.name}}</label>{% endfor %}{% endif %}
+        {% for x in wl %}<label class="row" style="min-height:40px;font-size:15px"><input type="checkbox" name="w" value="{{x.id}}" style="width:22px;height:22px" {% if x.name == 'Motoröl' %}checked{% endif %}> <span>{{x.name}}{% if x.typ %} <span class="muted" style="font-size:14px">· {{x.typ}}</span>{% endif %}</span></label>{% endfor %}{% endif %}
         <label class="f">Notiz<input name="beschreibung" placeholder="{{ 'z. B. Inspektion, Werkstatt' if car else 'z. B. Kundendienst 5.000 Std., Werkstatt' }}"></label>
         <button class="btn">Speichern</button>
       </form>
@@ -2147,6 +2167,7 @@ def maschine(mid):
       {% for x in wl %}<div class="e">
         <details class="tick"><summary class="row">
           <div class="grow"><div class="t" style="font-size:15px">{{x.name}}</div>
+            {% if x.typ %}<div style="font-size:14px;font-weight:600;color:var(--accent);overflow-wrap:anywhere">{{x.typ}}</div>{% endif %}
             <div class="s">{% if x.last and x.stand is not none %}gewechselt bei {{ std(x.stand) }} {{U}} · {{ x.last.datum|datum }}{% if x.last.erledigt_von %} · {{x.last.erledigt_von}}{% endif %}{% elif x.last %}gewechselt am {{ x.last.datum|datum }}{% if x.last.erledigt_von %} · {{x.last.erledigt_von}}{% endif %}{% else %}noch nicht eingetragen{% endif %}</div></div>
           {% if x.her is not none %}<div class="r"><b>{{ std(x.her) }}</b><div class="s" style="margin:0">{{U}} her</div></div>
           {% elif x.last %}<div class="r"><b>{{ alter(x.last.datum) }}</b></div>{% endif %}
@@ -2155,12 +2176,20 @@ def maschine(mid):
           <div class="row"><label class="f grow">{{SL}}{% if not zaehler %} (optional){% endif %}<input name="stand" inputmode="decimal" value="{{ w.aktuell|round|int if w.aktuell is not none else '' }}"></label>
           <label class="f grow">Datum<input type="date" name="datum" value="{{heute}}"></label></div>
           <button class="btn" style="background:#1F7A4D">✓ {{x.name}} gewechselt</button></form>
+        <form method="post" class="row" style="margin-top:12px;align-items:flex-end"><input type="hidden" name="art" value="wechsel_typ"><input type="hidden" name="wid" value="{{x.id}}">
+          <label class="f grow">Typenbezeichnung<input name="typ" value="{{x.typ}}" maxlength="80" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="{{ 'z. B. 10W-40' if x.name.lower().endswith('öl') else 'z. B. Hersteller und Nummer' }}"></label>
+          <button class="btn" style="background:var(--card);color:var(--accent);border:1px solid var(--eingabe)">Speichern</button></form>
         {% if darf_loeschen %}<form method="post" onsubmit="return confirm('Zeile löschen?')"><input type="hidden" name="art" value="wechsel_del"><input type="hidden" name="wid" value="{{x.id}}"><button class="del">Zeile löschen</button></form>{% endif %}
-        </details></div>{% endfor %}
+        </details>
+        {% if x.teil %}<a href="#t{{x.teil.id}}" class="badge {{x.teil.status}}" style="margin-top:8px;height:34px;display:inline-flex;align-items:center;text-decoration:none">✓ in Teile: {{x.teil.status}}</a>
+        {% elif x.typ %}<form method="post" style="margin-top:8px"><input type="hidden" name="art" value="wechsel_teil"><input type="hidden" name="wid" value="{{x.id}}">
+          <button aria-label="{{x.name}} in Teile übernehmen" style="font:inherit;font-size:14px;font-weight:600;min-height:38px;padding:0 14px;border-radius:19px;background:var(--card);color:var(--accent);border:1px solid var(--eingabe);cursor:pointer">+ In Teile übernehmen</button></form>{% endif %}
+        </div>{% endfor %}
     </div>
     <div class="muted">Zeile antippen, wenn gewechselt: {{ ('Kilometer' if car else 'Stunden') ~ ' und Datum' if zaehler else 'Datum' }} eintragen</div>
     <form method="post" class="row"><input type="hidden" name="art" value="wechsel_neu">
-      <input name="name" required placeholder="Weitere Zeile, z. B. Kraftstofffilter"><button class="btn" style="background:var(--card);color:var(--accent);border:1px solid var(--eingabe)" aria-label="Zeile hinzufügen">+</button></form>
+      <div class="grow" style="display:flex;flex-direction:column;gap:8px"><input name="name" required placeholder="Weitere Zeile, z. B. Kraftstofffilter">
+      <input name="typ" maxlength="80" autocomplete="off" placeholder="Typenbezeichnung (optional)"></div><button class="btn" style="background:var(--card);color:var(--accent);border:1px solid var(--eingabe)" aria-label="Zeile hinzufügen">+</button></form>
   </div>
   {% endif %}
 
